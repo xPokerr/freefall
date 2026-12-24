@@ -66,9 +66,9 @@ def test_then_the_chatgpt_plan_other_keys_local_and_the_demo():
 
 
 def test_the_claude_plan_comes_after_chatgpt_and_before_other_keys_and_local():
-    assert first_model.CLAUDE_SPEC == "claude:haiku"
+    assert first_model.CLAUDE_SPEC == "claude-code:haiku"
     # No key: a signed-in Claude Code is picked, with no API key at all.
-    assert first_model.pick(keys(), lambda: False, lambda: [], claude_signed_in=lambda: True) == "claude:haiku"
+    assert first_model.pick(keys(), lambda: False, lambda: [], claude_signed_in=lambda: True) == "claude-code:haiku"
     # Both plans signed in: ChatGPT keeps its existing priority.
     assert first_model.pick(keys(), lambda: True, never, claude_signed_in=never) == "chatgpt:default"
     # A key that already works is not checked against the slow plan status.

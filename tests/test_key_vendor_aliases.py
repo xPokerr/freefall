@@ -57,16 +57,17 @@ def test_app_runs_openai_responses_when_openai_key_is_set(monkeypatch):
     asyncio.run(run())
 
 
-def test_claude_plan_needs_no_api_key_and_anthropic_keeps_its_key():
-    assert _key_vendor("claude:haiku") is None and _key_vendor("claude:sonnet") is None
+def test_claude_code_plan_needs_no_api_key_and_claude_alias_stays_anthropic():
+    assert _key_vendor("claude-code:haiku") is None and _key_vendor("claude-code:sonnet") is None
+    assert _key_vendor("claude:claude-haiku-5-5") == "anthropic"
     assert _key_vendor("anthropic:claude-haiku-5-5") == "anthropic"
-    assert VENDORS["claude"] == "claude" and VENDORS["anthropic"] == "anthropic"
+    assert VENDORS["claude-code"] == "claude" and VENDORS["claude"] == "anthropic" and VENDORS["anthropic"] == "anthropic"
 
 
 def test_doctor_compares_the_key_vendor_with_the_app_provider(monkeypatch):
-    """anthropic:... and the app's Anthropic need the same key: no "only for this terminal" note."""
+    """claude:... and the app's Anthropic need the same key: no "only for this terminal" note."""
     _clear_keys(monkeypatch)
-    cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local")
+    cfg = Config(provider="claude:claude-haiku-5-5", decider="local")
     fixes = doctor_fixes(ALL_OK, set(), {"ollama"}, cfg, app=("Anthropic", False))
     assert "needs ANTHROPIC_API_KEY, which is not set" in fixes[0]
     assert all("only for a brain you start in this terminal" not in f for f in fixes)

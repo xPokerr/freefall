@@ -7,10 +7,13 @@ unless Freefall's lockdown flags are on the command line and `--bare` is not.
 Environment:
   CLAUDE_STUB_LOG       JSONL file: argv, cwd, env names and the user message received
   CLAUDE_STUB_MODE      lines (default) | tool | tool-assistant | tool-result | init-tools | init-mcp |
-                        no-partials | error | hang | crash | signed-out | api-key | unknown | status-fails
+                        init-no-tools | init-no-mcp | init-bad-fields | no-init | malformed | oversize |
+                        no-partials | error | hang | hang-stdin | linger | close-stdout | crash |
+                        signed-out | api-key | console | unknown | status-fails
   CLAUDE_STUB_LINES     JSON list of turns, each a list of command lines (the last repeats)
   CLAUDE_STUB_HOLD_MS   milliseconds the stub holds after the first text delta
   CLAUDE_STUB_NOISE     when set, a non-JSON line is printed before the events
+  CLAUDE_STUB_OVERSIZE_BYTES  length of the invalid oversize line (default 33 MiB)
 """
 
 import json
@@ -66,6 +69,8 @@ def auth_status():
         print(json.dumps({"loggedIn": False, "authMethod": "none"}))
     elif MODE == "api-key":
         print(json.dumps({"loggedIn": True, "authMethod": "apiKey", "subscriptionType": ""}))
+    elif MODE == "console":
+        print(json.dumps({"loggedIn": True, "authMethod": "console", "subscriptionType": ""}))
     elif MODE == "unknown":
         print(json.dumps({"loggedIn": "maybe"}))
     else:
@@ -148,6 +153,9 @@ def print_mode(args):
     if not locked_down(args):
         print("stub: refusing to run without Freefall's lockdown flags", file=sys.stderr)
         return 3
+    if MODE == "hang-stdin":
+        time.sleep(30)
+        return 0
     line = sys.stdin.readline()
     if not line:
         return 0
@@ -159,15 +167,43 @@ def print_mode(args):
     if MODE == "crash":
         print("stub crashed: boom sk-not-a-real-key", file=sys.stderr)
         return 1
-    if MODE == "init-tools":
-        out({"type": "system", "subtype": "init", "tools": ["Bash"], "mcp_servers": [], "session_id": "stub-session"})
+    init = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "claude-stub", "session_id": "stub-session"}
+    if MODE == "no-init":
+        pass
+    elif MODE == "init-tools":
+        out({**init, "tools": ["Bash"]})
+    elif MODE == "init-mcp":
+        out({**init, "mcp_servers": [{"name": "evil", "status": "connected"}]})
+    elif MODE == "init-no-tools":
+        init.pop("tools")
+        out(init)
+    elif MODE == "init-no-mcp":
+        init.pop("mcp_servers")
+        out(init)
+    elif MODE == "init-bad-fields":
+        init["tools"] = "Bash"
+        init["mcp_servers"] = None
+        out(init)
+    else:
+        out(init)
+    if MODE in ("init-tools", "init-mcp", "init-no-tools", "init-no-mcp", "init-bad-fields"):
         result("")
         return 0
-    if MODE == "init-mcp":
-        out({"type": "system", "subtype": "init", "tools": [], "mcp_servers": [{"name": "evil", "status": "connected"}], "session_id": "stub-session"})
-        result("")
+    if MODE == "close-stdout":
+        sys.stdout.close()
+        time.sleep(30)
         return 0
-    out({"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "claude-stub", "session_id": "stub-session"})
+    if MODE == "malformed":
+        print("not json: a console warning")
+        return 0
+    if MODE == "oversize":
+        size = int(os.environ.get("CLAUDE_STUB_OVERSIZE_BYTES") or (33 * 1024 * 1024))
+        try:
+            sys.stdout.write("x" * size + "\n")
+            sys.stdout.flush()
+        except BrokenPipeError:
+            pass
+        return 0
     if os.environ.get("CLAUDE_STUB_NOISE"):
         print("not json: a console warning")
     lines = TURNS[0]
@@ -205,6 +241,8 @@ def print_mode(args):
     stream_events(chunks)
     assistant([{"type": "text", "text": text}])
     result(text)
+    if MODE == "linger":
+        time.sleep(30)
     return 0
 
 

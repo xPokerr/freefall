@@ -12,6 +12,7 @@ extension AppState {
 
     func setUseClaudePlan(_ on: Bool) {
         guard on != useClaudePlan else { return }
+        if on && !claudeSignIn.usable { return }
         if on {
             defaults.set(provider, forKey: "providerBeforeClaude")
             defaults.set(model, forKey: "modelBeforeClaude")

@@ -18,7 +18,8 @@ VENDORS: dict[str, str] = {
     "openai-realtime": "openai_realtime",
     "realtime": "openai_realtime",
     "anthropic": "anthropic",
-    "claude": "claude",
+    "claude": "anthropic",
+    "claude-code": "claude",
     "gemini": "gemini",
     "google": "gemini",
     "gemini-live": "gemini_live",
@@ -64,8 +65,8 @@ def spec_problem(spec: str) -> str | None:
         "fake",
         "chatgpt",
         "codex",
-        "claude",
-    ):  # chatgpt: = Codex's default model; claude: = the fast haiku alias
+        "claude-code",
+    ):  # chatgpt: = Codex's default model; claude-code: = the fast haiku alias
         return f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>"
     return None
 

@@ -1,4 +1,4 @@
-"""`claude:` provider: the user's own Claude Code CLI in print stream-json mode.
+"""`claude-code:` provider: the user's own Claude Code CLI in print stream-json mode.
 
 Never runs the real Claude CLI or a model. Integration tests start
 tests/claude_stub.py as the "Claude CLI" (a real child process speaking
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from freefall.cli import _key_vendor, claude_plan_check
-from freefall.config import Config
+from freefall.config import Config, ConfigError
 from freefall.providers import VENDORS, claude, get_provider
 from freefall.providers.anthropic import AnthropicProvider
 from freefall.providers.base import Message, ProviderError
@@ -36,6 +36,14 @@ def _ignore_real_claude_install(monkeypatch):
     search, or a machine with Claude installed finds it in "not found" tests."""
     real = claude.chatgpt._candidate_dirs
     monkeypatch.setattr(claude.chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
+
+
+@pytest.fixture(autouse=True)
+def _clear_login_cache():
+    """Each test gets a fresh fake process environment and its own probe."""
+    claude._LOGIN_CACHE.clear()
+    yield
+    claude._LOGIN_CACHE.clear()
 
 
 @pytest.fixture
@@ -68,26 +76,31 @@ def stub(tmp_path, monkeypatch):
 
 
 def provider_for(stub, **kw):
-    cfg = Config(provider="claude:haiku", claude_bin=stub.exe, data_dir=str(stub.home / "data"))
-    p = get_provider("claude:haiku", cfg)
+    cfg = Config(provider="claude-code:haiku", claude_bin=stub.exe, data_dir=str(stub.home / "data"))
+    p = get_provider("claude-code:haiku", cfg)
     for k, v in kw.items():
         setattr(p, k, v)
     return p
 
 
-async def settle():
-    if claude._REAPING:
-        await asyncio.gather(*list(claude._REAPING), return_exceptions=True)
-
-
 def collect(provider, messages=MSGS, images=(FRAME,)):
     async def go():
-        try:
-            return "".join([c async for c in provider.stream(messages, images=images)])
-        finally:
-            await settle()
+        return "".join([c async for c in provider.stream(messages, images=images)])
 
     return asyncio.run(go())
+
+
+def assert_dead(pid: int) -> None:
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail(f"the Claude CLI process {pid} was not stopped")
+    assert pid not in claude._LIVE_PIDS
 
 
 # ------------------------------------------------------------------ finding and sign-in
@@ -115,6 +128,9 @@ def test_find_claude_uses_trusted_folders_and_never_installs(tmp_path):
     assert claude.find_claude(SimpleNamespace(claude_bin="claude"), env={}, home=home) is None
     assert claude.find_claude(SimpleNamespace(claude_bin="./claude"), env={}, home=home) is None
     assert claude.find_claude(None, env={"PATH": ".:"}, home=tmp_path / "nobody") is None
+    # Even an absolute trusted PATH folder is ignored: only usual folders or an explicit path.
+    path_only = make_exe(tmp_path / "path/bin/claude")
+    assert claude.find_claude(None, env={"PATH": str(path_only.parent)}, home=tmp_path / "nobody") is None
 
 
 @posix_only
@@ -151,6 +167,7 @@ def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     installed = make_exe(home / ".local/bin/claude")
     make_exe(tmp_path / "early/claude")
     assert claude.find_claude(None, env={"PATH": str(tmp_path / "early")}, home=home) == str(installed)
+    assert claude.find_claude(None, env={"PATH": str(tmp_path / "early")}, home=tmp_path / "empty") is None
 
 
 def test_a_cloned_repo_config_cannot_choose_the_claude_binary(tmp_path, monkeypatch, capsys):
@@ -174,10 +191,10 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
     assert claude.find_claude(SimpleNamespace(claude_bin=str(exe)), env={}) is None
     line, fix = claude_plan_check(Config(provider="fake:demo"), status=unexpected_status)
     assert "lookup skipped" in line and "ownership" in line and fix is None
-    selected_line, fix = claude_plan_check(Config(provider="claude:haiku"), status=unexpected_status)
+    selected_line, fix = claude_plan_check(Config(provider="claude-code:haiku"), status=unexpected_status)
     assert selected_line == line and fix and "Choose another provider" in fix
     with pytest.raises(ProviderError, match="ownership"):
-        collect(get_provider("claude:haiku", Config(claude_bin=str(exe))))
+        collect(get_provider("claude-code:haiku", Config(claude_bin=str(exe))))
 
 
 @pytest.mark.parametrize(
@@ -207,7 +224,7 @@ def test_auth_status_run_failure_is_unknown_or_signed_out():
 
 
 def test_doctor_reports_presence_and_sign_in_without_tokens(stub):
-    cfg = Config(provider="claude:haiku", claude_bin=stub.exe)
+    cfg = Config(provider="claude-code:haiku", claude_bin=stub.exe)
     line, fix = claude_plan_check(cfg)
     assert "signed in with a Claude subscription" in line and stub.exe in line and fix is None
     assert "person@" not in line and "pro" not in line  # only categories, never email/plan details from the CLI
@@ -221,22 +238,28 @@ def test_doctor_reports_presence_and_sign_in_without_tokens(stub):
 
 def test_doctor_missing_claude(monkeypatch):
     monkeypatch.setattr(claude, "ownership_issue", lambda: None)
-    for provider, selected in [("fake:demo", False), ("claude:haiku", True)]:
+    for provider, selected in [("fake:demo", False), ("claude-code:haiku", True)]:
         line, fix = claude_plan_check(Config(provider=provider), find=lambda cfg: None, status=unexpected_status)
         assert "Claude Code CLI not found" in line
         assert (fix == claude.INSTALL_HINT) == selected
 
 
-def test_claude_needs_no_api_key_and_anthropic_keeps_its_key():
-    assert _key_vendor("claude:") is None and _key_vendor("claude:sonnet") is None
+def test_claude_code_plan_needs_no_api_key_and_claude_alias_stays_anthropic():
+    assert _key_vendor("claude-code:") is None and _key_vendor("claude-code:sonnet") is None
+    assert _key_vendor("claude:") == "anthropic" and _key_vendor("claude:sonnet") == "anthropic"
     assert _key_vendor("anthropic:claude-haiku-5-5") == "anthropic"
-    assert VENDORS["claude"] == "claude" and VENDORS["anthropic"] == "anthropic"
-    p = get_provider("claude:", Config(claude_bin="/nonexistent/claude"))
-    assert isinstance(p, ClaudeProvider) and p.name == "claude:haiku" and p.claude_bin is None
+    assert VENDORS["claude-code"] == "claude" and VENDORS["claude"] == "anthropic" and VENDORS["anthropic"] == "anthropic"
+    p = get_provider("claude-code:", Config(claude_bin="/nonexistent/claude"))
+    assert isinstance(p, ClaudeProvider) and p.name == "claude-code:haiku" and p.claude_bin is None
     assert p.supports_images and p.coordinate_space == "pixels"
-    assert get_provider("claude:sonnet", Config()).name == "claude:sonnet"  # selectable
+    assert get_provider("claude-code:sonnet", Config()).name == "claude-code:sonnet"  # selectable
     keyed = get_provider("anthropic:claude-haiku-5-5", Config(key_envs={"anthropic": ["NO_SUCH_KEY"]}))
     assert isinstance(keyed, AnthropicProvider) and keyed.name == "anthropic:claude-haiku-5-5"
+    # The pre-existing claude: alias still builds the Anthropic API provider, never the plan provider.
+    old = get_provider("claude:claude-haiku-5-5", Config(key_envs={"anthropic": ["NO_SUCH_KEY"]}))
+    assert isinstance(old, AnthropicProvider) and not isinstance(old, ClaudeProvider)
+    with pytest.raises(ConfigError, match="needs a model"):
+        get_provider("claude:", Config())
 
 
 def test_missing_claude_fails_with_plain_words():
@@ -278,23 +301,98 @@ def test_claude_gets_a_trimmed_environment_and_no_api_keys(stub, monkeypatch):
     p = provider_for(stub)
     collect(p)
     runs = [e for e in stub.entries() if "argv" in e]
-    assert len(runs) == 1 and "--print" in runs[0]["argv"]
-    assert not {
+    auth = [e for e in runs if e["argv"] == ["auth", "status"]]
+    prints = [e for e in runs if "--print" in e["argv"]]
+    assert len(auth) == 1 and len(prints) == 1
+    forbidden = {
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "OPENAI_API_KEY",
         "FREEFALL_APP_KEYS",
-    } & set(runs[0]["env"])
-    assert "CLAUDE_CONFIG_DIR" in runs[0]["env"]  # the CLI finds its own login; Freefall never opens it
-    assert all(os.path.isabs(d) for d in runs[0]["path"].split(os.pathsep)), runs[0]["path"]
+    }
+    for run in runs:
+        assert not forbidden & set(run["env"])
+        assert "CLAUDE_CONFIG_DIR" in run["env"]  # the CLI finds its own login; Freefall never opens it
+        assert all(os.path.isabs(d) for d in run["path"].split(os.pathsep)), run["path"]
     work = stub.home / "data" / "claude-workdir"
-    assert runs[0]["cwd"] == str(work.resolve())
+    assert prints[0]["cwd"] == str(work.resolve())
     assert work.is_dir() and not any(work.iterdir())  # empty private working folder
     if os.name == "posix":
         assert stat.S_IMODE(work.stat().st_mode) == 0o700
 
 
+@pytest.mark.parametrize(
+    "mode,match",
+    [
+        ("api-key", "Anthropic API key"),
+        ("console", "Anthropic API key"),
+        ("signed-out", "not signed in"),
+        ("status-fails", "not signed in"),
+        ("unknown", "could not confirm"),
+    ],
+)
+def test_provider_rejects_non_subscription_login_before_sending_any_input(stub, mode, match):
+    stub.mode(mode)
+    with pytest.raises(ProviderError, match=match):
+        collect(provider_for(stub))
+    entries = stub.entries()
+    assert [e["argv"] for e in entries if "argv" in e] == [["auth", "status"]]
+    assert not any("in" in e for e in entries)  # no message, no screenshot reached the CLI
+    assert not any("--print" in e.get("argv", []) for e in entries)
+
+
+def test_login_probe_uses_the_configured_binary_environment_and_is_cached(stub, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-must-not-reach-claude")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(stub.home / "claude-login"))
+    collect(provider_for(stub))
+    runs = [e for e in stub.entries() if "argv" in e]
+    auth = [e for e in runs if e["argv"] == ["auth", "status"]]
+    prints = [e for e in runs if "--print" in e["argv"]]
+    assert len(auth) == 1 and len(prints) == 1
+    assert "ANTHROPIC_API_KEY" not in auth[0]["env"]
+    assert "CLAUDE_CONFIG_DIR" in auth[0]["env"]
+    # A new provider in the same process reuses the result for the same binary and environment.
+    collect(provider_for(stub))
+    runs = [e for e in stub.entries() if "argv" in e]
+    assert len([e for e in runs if e["argv"] == ["auth", "status"]]) == 1
+    assert len([e for e in runs if "--print" in e["argv"]]) == 2
+    # A changed login environment is probed again with the actual environment.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(stub.home / "other-claude-login"))
+    collect(provider_for(stub))
+    runs = [e for e in stub.entries() if "argv" in e]
+    auth = [e for e in runs if e["argv"] == ["auth", "status"]]
+    assert len(auth) == 2 and len([e for e in runs if "--print" in e["argv"]]) == 3
+    assert "CLAUDE_CONFIG_DIR" in auth[-1]["env"]
+
+
+def test_login_probe_runs_the_providers_binary_not_another_claude_on_path(stub, monkeypatch, tmp_path):
+    decoy_marker = tmp_path / "decoy-ran"
+    decoy = make_exe(tmp_path / "decoy/bin/claude")
+    decoy.write_text(f"#!/bin/sh\ntouch {decoy_marker}\nexit 0\n", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(decoy.parent))
+    collect(provider_for(stub))
+    assert not decoy_marker.exists()
+    assert any(e.get("argv") == ["auth", "status"] for e in stub.entries())
+
+
+@pytest.mark.parametrize(
+    "mode,match",
+    [
+        ("tool", "does not allow"),
+        ("tool-assistant", "does not allow"),
+        ("tool-result", "does not allow"),
+        ("init-tools", "tools enabled"),
+        ("init-mcp", "MCP servers"),
+    ],
+)
+def test_any_tool_use_or_unlocked_start_fails_closed(stub, mode, match):
+    stub.mode(mode)
+    with pytest.raises(ProviderError, match=match):
+        collect(provider_for(stub))
+
+
+# ------------------------------------------------------------------------ streaming
 def test_input_puts_images_inline_in_stream_json_and_prompt_in_system(stub):
     instructions, blocks = claude.build_input(MSGS, [FRAME])
     assert instructions == "SYSTEM PROMPT"
@@ -311,7 +409,6 @@ def test_input_puts_images_inline_in_stream_json_and_prompt_in_system(stub):
     assert msg["message"]["content"] == blocks
 
 
-# ------------------------------------------------------------------------ streaming
 def test_lines_stream_from_stream_json_and_usage_is_recorded(stub):
     p = provider_for(stub)
     out = collect(p)
@@ -338,7 +435,6 @@ def test_tokens_are_yielded_before_the_turn_ends(stub):
         assert got, "the first delta must arrive before the turn completes"
         assert p.timing.done_at is None and not task.done()
         await task
-        await settle()
 
     asyncio.run(go())
     assert "".join(got) == "press cmd+t\n" + 'done "opened a new Safari tab"\n'
@@ -350,24 +446,46 @@ def test_without_partial_events_the_final_text_is_yielded_once(stub):
     assert collect(p) == "press cmd+t\n" + 'done "opened a new Safari tab"\n'
 
 
-def test_non_json_console_lines_are_ignored(stub):
-    stub.mode("lines", CLAUDE_STUB_NOISE="1")
-    assert collect(provider_for(stub)) == "press cmd+t\n" + 'done "opened a new Safari tab"\n'
-
-
 @pytest.mark.parametrize(
     "mode,match",
     [
-        ("tool", "does not allow"),
-        ("tool-assistant", "does not allow"),
-        ("tool-result", "does not allow"),
-        ("init-tools", "tools enabled"),
-        ("init-mcp", "MCP servers"),
+        ("no-init", "did not start with"),
+        ("init-no-tools", "did not report its tools"),
+        ("init-no-mcp", "did not report its tools"),
+        ("init-bad-fields", "did not report its tools"),
+        ("malformed", "malformed line"),
     ],
 )
-def test_any_tool_use_or_unlocked_start_fails_closed(stub, mode, match):
+def test_missing_or_malformed_init_output_fails_before_yielding(stub, mode, match):
     stub.mode(mode)
-    with pytest.raises(ProviderError, match=match):
+    seen: list[str] = []
+
+    async def go():
+        with pytest.raises(ProviderError, match=match):
+            async for chunk in provider_for(stub).stream(MSGS, images=[FRAME]):
+                seen.append(chunk)
+
+    asyncio.run(go())
+    assert seen == []
+
+
+def test_non_json_console_lines_stop_the_turn(stub):
+    stub.mode("lines", CLAUDE_STUB_NOISE="1")
+    seen: list[str] = []
+
+    async def go():
+        with pytest.raises(ProviderError, match="malformed line"):
+            async for chunk in provider_for(stub).stream(MSGS, images=[FRAME]):
+                seen.append(chunk)
+
+    asyncio.run(go())
+    assert seen == []
+
+
+def test_oversize_line_stops_the_turn(stub, monkeypatch):
+    monkeypatch.setattr(claude, "_LINE_LIMIT", 1024)
+    stub.mode("oversize", CLAUDE_STUB_OVERSIZE_BYTES="4096")
+    with pytest.raises(ProviderError, match="oversized line"):
         collect(provider_for(stub))
 
 
@@ -386,6 +504,10 @@ def test_process_that_crashes_reports_tail_and_the_error_is_redacted(stub):
     assert "sk-not-a-real-key" not in text  # ProviderError redacts token shapes
 
 
+def print_runs(stub):
+    return [e for e in stub.entries() if "--print" in e.get("argv", [])]
+
+
 def test_a_hung_turn_times_out_and_the_process_is_stopped(stub):
     stub.mode("hang")
     p = provider_for(stub)
@@ -394,25 +516,118 @@ def test_a_hung_turn_times_out_and_the_process_is_stopped(stub):
     with pytest.raises(ProviderError, match="took longer than"):
         collect(p)
     assert time.monotonic() - start < 3
-    runs = [e for e in stub.entries() if "argv" in e]
-    pid = runs[-1]["pid"]
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        try:
+    runs = print_runs(stub)
+    assert_dead(runs[-1]["pid"])
+
+
+def test_turn_timeout_covers_blocked_stdin_writes(stub):
+    stub.mode("hang-stdin")
+    p = provider_for(stub)
+    p.turn_timeout_s = 0.5
+    start = time.monotonic()
+    with pytest.raises(ProviderError, match="took longer than"):
+        collect(p, messages=[Message("system", "SYSTEM PROMPT"), Message("user", "x" * 1_000_000)], images=())
+    assert time.monotonic() - start < 3
+    runs = print_runs(stub)
+    assert runs
+    assert_dead(runs[-1]["pid"])
+
+
+def test_turn_timeout_covers_process_exit_after_the_result(stub):
+    stub.mode("linger")
+    p = provider_for(stub)
+    p.turn_timeout_s = 0.4
+    start = time.monotonic()
+    with pytest.raises(ProviderError, match="took longer than"):
+        collect(p)
+    assert time.monotonic() - start < 3
+    runs = print_runs(stub)
+    assert runs
+    assert_dead(runs[-1]["pid"])
+
+
+def test_turn_timeout_covers_process_that_closes_stdout_without_exiting(stub):
+    stub.mode("close-stdout")
+    p = provider_for(stub)
+    p.turn_timeout_s = 0.4
+    start = time.monotonic()
+    with pytest.raises(ProviderError, match="took longer than"):
+        collect(p)
+    assert time.monotonic() - start < 3
+    runs = print_runs(stub)
+    assert runs
+    assert_dead(runs[-1]["pid"])
+
+
+def test_cancel_kills_and_awaits_the_child_before_returning(stub):
+    stub.mode("lines", CLAUDE_STUB_HOLD_MS="5000")
+    p = provider_for(stub)
+
+    async def go():
+        got: list[str] = []
+
+        async def read():
+            async for chunk in p.stream(MSGS, images=[FRAME]):
+                got.append(chunk)
+
+        task = asyncio.create_task(read())
+        deadline = time.monotonic() + 5
+        while not got and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert got
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        pid = print_runs(stub)[-1]["pid"]
+        assert pid not in claude._LIVE_PIDS
+        with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
-        except ProcessLookupError:
+
+    asyncio.run(go())
+
+
+def test_asyncio_run_shutdown_awaits_child_cleanup(stub):
+    stub.mode("lines", CLAUDE_STUB_HOLD_MS="5000")
+    p = provider_for(stub)
+
+    async def go():
+        async for _chunk in p.stream(MSGS, images=[FRAME]):
             break
-        time.sleep(0.02)
-    else:
-        pytest.fail("the hung Claude CLI was not stopped")
-    assert pid not in claude._LIVE_PIDS
+
+    asyncio.run(go())
+    runs = print_runs(stub)
+    assert runs
+    assert_dead(runs[0]["pid"])
+
+
+def test_asyncio_run_shutdown_cancels_a_live_turn_and_awaits_child_cleanup(stub):
+    stub.mode("hang")
+    p = provider_for(stub)
+
+    async def go():
+        async def read():
+            async for _chunk in p.stream(MSGS, images=[FRAME]):
+                pass
+
+        asyncio.create_task(read())
+        deadline = time.monotonic() + 5
+        while not print_runs(stub) and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert print_runs(stub)
+
+    asyncio.run(go())
+    runs = print_runs(stub)
+    assert runs
+    assert_dead(runs[0]["pid"])
 
 
 def test_one_turn_runs_one_fresh_process_with_that_turns_system_prompt(stub):
     p = provider_for(stub)
     collect(p, messages=[Message("system", "S1"), Message("user", "U1")], images=())
     collect(p, messages=[Message("system", "S2"), Message("user", "U2")], images=())
-    runs = [e for e in stub.entries() if "argv" in e]
+    runs = print_runs(stub)
     assert len(runs) == 2 and runs[0]["pid"] != runs[1]["pid"]
     assert runs[0]["argv"][runs[0]["argv"].index("--system-prompt") + 1] == "S1"
     assert runs[1]["argv"][runs[1]["argv"].index("--system-prompt") + 1] == "S2"
+    auth = [e for e in stub.entries() if e.get("argv") == ["auth", "status"]]
+    assert len(auth) == 1

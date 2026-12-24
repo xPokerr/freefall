@@ -69,7 +69,7 @@ def test_every_status_command(home, monkeypatch):
     assert found == {"codex": accounts.API_KEY_ONLY, "claude": accounts.SIGNED_IN, "antigravity": accounts.SIGNED_IN}
     lines = accounts.summary(found)
     assert not any("max" in line or "sk-" in line for line in lines)  # only categories
-    assert lines[1] == "Claude (claude): signed in; use provider claude: (no API key)"
+    assert lines[1] == "Claude (claude): signed in; use provider claude-code: (no API key)"
 
 
 def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch):

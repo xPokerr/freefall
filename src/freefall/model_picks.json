@@ -117,7 +117,7 @@
       "best_value": null,
       "best_local": null
     },
-    "claude": {
+    "claude-code": {
       "status": "not measured",
       "best_overall": null,
       "best_value": null,

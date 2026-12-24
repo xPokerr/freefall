@@ -78,9 +78,9 @@ def test_shared_key_does_not_turn_a_text_ping_into_a_live_session(monkeypatch):
 
 
 def test_only_selected_adapter_replaces_its_default(monkeypatch):
-    cfg = Config(provider="anthropic:chosen", key_envs={"anthropic": ["TEST_A"], "gemini": ["TEST_G"]})
+    cfg = Config(provider="claude:chosen", key_envs={"anthropic": ["TEST_A"], "gemini": ["TEST_G"]})
     monkeypatch.setenv("TEST_A", "fixture")
     monkeypatch.setenv("TEST_G", "fixture")
-    assert cli._ping_specs(cfg) == ["anthropic:chosen", cli.DEFAULT_PING_MODELS["gemini"]]
+    assert cli._ping_specs(cfg) == ["claude:chosen", cli.DEFAULT_PING_MODELS["gemini"]]
     monkeypatch.delenv("TEST_A")
     assert cli._ping_specs(cfg) == [cli.DEFAULT_PING_MODELS["gemini"]]

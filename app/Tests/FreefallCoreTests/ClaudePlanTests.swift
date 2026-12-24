@@ -7,9 +7,9 @@ import Testing
 @Suite struct ClaudePlanTests {
     @Test func providerIsKeyFreeNotScriptedAndNotTheDefault() {
         let p = BrainLaunch.provider(named: ClaudePlan.providerName)
-        #expect(p.vendor == "claude" && p.keyAccount == nil && !p.scripted)
+        #expect(p.vendor == "claude-code" && p.keyAccount == nil && !p.scripted)
         #expect(p.defaultModel == "haiku")
-        #expect(BrainLaunch.spec(provider: p.name, model: "") == "claude:haiku")
+        #expect(BrainLaunch.spec(provider: p.name, model: "") == "claude-code:haiku")
         #expect(BrainLaunch.providers[0].name != ClaudePlan.providerName)
         #expect(!BrainLaunch.keyAccounts.contains { $0.contains("CLAUDE") })
         #expect(BrainLaunch.brainKeyAccounts(provider: p.name, liveProvider: "gemini-live:x") ==
@@ -17,24 +17,31 @@ import Testing
         #expect(BrainLaunch.effectiveMode(requested: .background, provider: p.name, driveConsent: false) == .background)
     }
 
-    @Test func findsClaudeInUsualFoldersThenAbsolutePathOnly() {
+    @Test func findsClaudeInUsualFoldersOrExplicitPathNeverPath() {
         let home = "/h"
         #expect(ClaudePlan.find(path: "/usr/bin:/bin", home: home, cwd: "/w",
                                 isTrusted: { $0 == "/h/.local/bin/claude" }) == "/h/.local/bin/claude")
-        #expect(ClaudePlan.find(path: "/opt/x", home: home, cwd: "/w", isTrusted: { $0 == "/opt/x/claude" }) == "/opt/x/claude")
+        // PATH is ignored, even a trusted absolute folder: only usual install folders and an explicit path are tried.
+        let pathOnly: (String) -> Bool = { $0 == "/opt/x/claude" }
+        #expect(ClaudePlan.find(path: "/opt/x", home: home, cwd: "/w", isTrusted: pathOnly) == nil)
+        var asked: [String] = []
+        _ = ClaudePlan.find(path: "/opt/x", home: home, cwd: "/w", isTrusted: { asked.append($0); return false })
+        #expect(!asked.contains("/opt/x/claude"))
         #expect(ClaudePlan.find(path: nil, home: home, cwd: "/w", isTrusted: { _ in false }) == nil)
-        // Usual install folders win over an earlier PATH folder.
+        // Usual install folders win over a listed PATH folder.
         #expect(ClaudePlan.find(path: "/early", home: home, cwd: "/w",
                                 isTrusted: { $0 == "/early/claude" || $0 == "/h/.local/bin/claude" }) == "/h/.local/bin/claude")
-        // Relative, empty and current-folder PATH entries are skipped; an explicit path is the only one tried.
-        var asked: [String] = []
+        // Relative, empty and current-folder PATH entries are never searched.
         for path in [".", "", ":", "./", "bin", "::bin:.", "/w", "/w/"] {
             asked = []
             _ = ClaudePlan.find(path: path, home: "/h", cwd: "/w", isTrusted: { asked.append($0); return false })
             #expect(asked.allSatisfy { $0.hasPrefix("/") && !$0.hasPrefix("/w/") }, "\(path): \(asked)")
         }
+        // An explicit configured path is the only one tried, and only when absolute and trusted.
         #expect(ClaudePlan.find(path: "/opt/x", home: "/h", explicit: "/custom/claude", cwd: "/w",
-                                isTrusted: { $0 == "/opt/x/claude" }) == nil)
+                                isTrusted: pathOnly) == nil)
+        #expect(ClaudePlan.find(path: "/opt/x", home: "/h", explicit: "/custom/claude", cwd: "/w",
+                                isTrusted: { $0 == "/custom/claude" }) == "/custom/claude")
         #expect(ClaudePlan.find(path: nil, home: "/h", explicit: "claude", cwd: "/w", isTrusted: { _ in true }) == nil)
         #expect(ClaudePlan.find(path: nil, home: "/h", explicit: "./claude", cwd: "/w", isTrusted: { _ in true }) == nil)
     }
@@ -57,6 +64,8 @@ import Testing
         #expect(ClaudePlan.classify(exitCode: 0, output: "{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"subscriptionType\": \"pro\", \"email\": \"person@example.test\"}") == .claude)
         #expect(ClaudePlan.classify(exitCode: 0, output: "{\"loggedIn\": true, \"subscriptionType\": \"max\"}") == .claude)
         #expect(ClaudePlan.classify(exitCode: 0, output: "warning\n{\"loggedIn\": true, \"authMethod\": \"apiKey\"}\n") == .apiKey)
+        #expect(ClaudePlan.classify(exitCode: 0, output: "{\"loggedIn\": true, \"authMethod\": \"apiKey\", \"subscriptionType\": \"pro\"}") == .apiKey)
+        #expect(ClaudePlan.classify(exitCode: 0, output: "{\"loggedIn\": true, \"authMethod\": \"console\"}") == .apiKey)
         #expect(ClaudePlan.classify(exitCode: 0, output: "{\"loggedIn\": false, \"authMethod\": \"none\"}") == .signedOut)
         #expect(ClaudePlan.classify(exitCode: 0, output: "{\"loggedIn\": true}") == .unknown)  // cannot tell plan from key
         #expect(ClaudePlan.classify(exitCode: 0, output: "not json") == .unknown)
@@ -68,5 +77,14 @@ import Testing
         }
         #expect(ClaudePlan.explainer.contains("never reads your Claude sign-in"))
         #expect(ClaudePlan.signInHint.contains("claude auth login"))
+    }
+
+    @Test func settingsCannotPickThePlanWithoutASubscription() {
+        for state in [ClaudePlan.SignIn.unchecked, .missing, .apiKey, .signedOut, .unknown] {
+            #expect(!ClaudePlan.selectable(provider: ClaudePlan.providerName, selected: "Demo", signIn: state))
+            #expect(ClaudePlan.selectable(provider: ClaudePlan.providerName, selected: ClaudePlan.providerName, signIn: state))
+        }
+        #expect(ClaudePlan.selectable(provider: ClaudePlan.providerName, selected: "Demo", signIn: .claude))
+        #expect(ClaudePlan.selectable(provider: "Anthropic", selected: "Demo", signIn: .missing))
     }
 }

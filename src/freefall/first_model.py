@@ -37,7 +37,7 @@ from importlib import resources
 from typing import Callable
 
 CHATGPT_SPEC = "chatgpt:default"
-CLAUDE_SPEC = "claude:haiku"
+CLAUDE_SPEC = "claude-code:haiku"
 DEMO_SPEC = "fake:demo"
 LOCAL_DEFAULT = "qwen3-vl:4b-instruct"
 

@@ -12,7 +12,7 @@ Same boundary as the ChatGPT plan provider (providers/chatgpt.py):
   tokens; the CLI keeps its own state. The output is reduced to a category and
   dropped (it can hold an email address or a masked key).
 
-A ChatGPT sign-in (`chatgpt:`) and a Claude subscription sign-in (`claude:`)
+A ChatGPT sign-in (`chatgpt:`) and a Claude subscription sign-in (`claude-code:`)
 can be used as a model with no API key; a Claude Code signed in with an
 Anthropic API key is not a subscription, so it stays api-key-only. There is
 no Antigravity route yet. Kept in step with
@@ -85,7 +85,7 @@ CLIS = (
         "claude",
         ("auth", "status"),
         "Claude",
-        "provider claude: (no API key)",
+        "provider claude-code: (no API key)",
         _classify_claude,
     ),
     AgentCLI(

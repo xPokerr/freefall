@@ -276,9 +276,9 @@ class Config:
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
 
-    # Claude plan (provider "claude:"): runs the user's own Claude Code CLI.
+    # Claude plan (provider "claude-code:"): runs the user's own Claude Code CLI.
     # Same rules as codex_bin; "" = find a trusted `claude` in the usual
-    # install folders, then absolute PATH folders. Never set by ./freefall.toml.
+    # install folders only (not PATH). Never set by ./freefall.toml.
     claude_bin: str = ""
     claude_effort: str = "low"  # effort level per planner turn; "" = the CLI's default
 

@@ -57,8 +57,19 @@ private func freshState(suite: String = "ai.freefall.app.first-model-tests") -> 
     while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     #expect(finished)
     #expect(s.provider == ClaudePlan.providerName)
-    #expect(s.providerSpec == "claude:haiku")
+    #expect(s.providerSpec == "claude-code:haiku")
     #expect(s.providerPickedForMe)
+}
+
+@MainActor @Test func claudePlanCannotBeTurnedOnWithoutASubscriptionSignIn() {
+    let (s, _) = freshState()
+    s.claudeSignIn = .apiKey
+    s.setUseClaudePlan(true)
+    #expect(s.provider == "Demo")
+    s.claudeSignIn = .claude
+    s.setUseClaudePlan(true)
+    #expect(s.provider == ClaudePlan.providerName)
+    #expect(s.providerSpec == "claude-code:haiku")
 }
 
 @MainActor @Test func aPulledOllamaVisionModelIsUsedWhenNothingElseWorks() {

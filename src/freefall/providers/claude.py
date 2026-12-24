@@ -1,22 +1,22 @@
 """Claude plan provider: plans through the user's own Claude Code CLI.
 
-`claude:` runs the Claude Code CLI the user already installed and signed in
+`claude-code:` runs the Claude Code CLI the user already installed and signed in
 with (`claude auth login`), in print mode over stream-json on stdio. People
 with a Claude subscription can then run Freefall without an API key. The
 existing `anthropic:` provider still uses an Anthropic API key.
 
 What Freefall does and does not do here:
 
-- It finds `claude` in the usual install folders, then absolute PATH folders
-  (never empty, relative or current-folder entries), or takes an absolute
-  `claude_bin` / FREEFALL_CLAUDE_BIN. The file and its folder must be owned by
+- It finds `claude` in the usual install folders only (never PATH), or takes an
+  absolute `claude_bin` / FREEFALL_CLAUDE_BIN. The file and its folder must be owned by
   root or the user and not writable by others. It never installs or downloads
   it, and every Claude command runs with that one path, a trimmed environment
   (no API keys, so ANTHROPIC_API_KEY cannot override the subscription) and an
   empty private working folder.
 - It never reads, copies or forwards the user's Claude credentials. It only
   runs the CLI, which signs in by itself; sign-in state comes from
-  `claude auth status`, whose JSON is reduced to a category and dropped.
+  `claude auth status`, whose JSON is reduced to a category and dropped. The
+  provider checks for a Claude subscription login before it sends any input.
 - Claude runs locked down as a pure text and vision model: `--tools ""`,
   `--strict-mcp-config`, `--setting-sources ""`, `--safe-mode`,
   `--disable-slash-commands` and no session persistence. `--bare` is never
@@ -36,6 +36,7 @@ import os
 import signal
 import subprocess
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
@@ -48,6 +49,7 @@ DEFAULT_MODEL = "haiku"
 # Content block types a pure text/vision turn may contain; anything else is a
 # tool use or something Freefall did not ask for, so the step fails closed.
 ALLOWED_BLOCKS = {"text", "thinking", "redacted_thinking"}
+_LINE_LIMIT = 32 * 1024 * 1024
 
 SIGN_IN_HINT = "Run `claude auth login` in Terminal, choose your Claude subscription, then try again."
 INSTALL_HINT = (
@@ -116,9 +118,8 @@ def find_claude(config: Any = None, env: dict[str, str] | None = None, home: Pat
     """Absolute path to the user's Claude Code CLI, or None. Looks only; never installs.
 
     An explicit `claude_bin` / FREEFALL_CLAUDE_BIN must be an absolute path to
-    a trusted executable, and nothing else is tried. Otherwise the usual install
-    folders come first, then absolute PATH folders (empty, relative and
-    current-folder entries are skipped). Every candidate must pass
+    a trusted executable, and nothing else is tried. Otherwise only the usual
+    install folders are searched; PATH is ignored. Every candidate must pass
     `chatgpt.trusted_executable`."""
     if ownership_issue():
         return None
@@ -128,7 +129,7 @@ def find_claude(config: Any = None, env: dict[str, str] | None = None, home: Pat
         p = os.path.expanduser(explicit)
         return chatgpt.trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
-    for folder in [*chatgpt._candidate_dirs(home or Path.home()), *chatgpt._path_dirs(env)]:
+    for folder in chatgpt._candidate_dirs(home or Path.home()):
         if folder in seen or not chatgpt._safe_owner(Path(folder)):
             continue
         seen.add(folder)
@@ -138,7 +139,7 @@ def find_claude(config: Any = None, env: dict[str, str] | None = None, home: Pat
     return None
 
 
-def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
+def _run(argv: list[str], timeout: float = 15, env: dict[str, str] | None = None) -> subprocess.CompletedProcess | None:
     """Run a Claude CLI command: trimmed environment, home folder as the
     working folder (no project config from wherever the brain was started)."""
     try:
@@ -148,7 +149,7 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
             text=True,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
-            env=child_env(argv[0]),
+            env=child_env(argv[0]) if env is None else env,
             cwd=str(Path.home()),
         )
     except (OSError, subprocess.SubprocessError):
@@ -176,28 +177,47 @@ def classify_auth(code: int, text: str) -> str:
         return "signed-out"
     method = str(data.get("authMethod") or "").strip().lower()
     subscription = str(data.get("subscriptionType") or "").strip().lower()
-    if method in ("claude.ai", "claudeai", "oauth") or subscription not in ("", "none") or data.get("planTier"):
-        return "claude"
     if "api" in method or "console" in method:
         return "api-key"
+    if method in ("claude.ai", "claudeai", "oauth") or subscription not in ("", "none") or data.get("planTier"):
+        return "claude"
     return "unknown"
 
 
-def login_status(claude: str, run: Callable[..., Any] = _run) -> str:
+def login_status(claude: str, run: Callable[..., Any] = _run, env: dict[str, str] | None = None) -> str:
     """ "claude", "api-key", "signed-out" or "unknown". Runs `claude auth status`
     and classifies its JSON; the output itself is never returned or printed."""
-    r = run([claude, "auth", "status"])
+    r = run([claude, "auth", "status"]) if env is None else run([claude, "auth", "status"], env=env)
     if r is None:
         return "unknown"
     text = f"{r.stdout or ''}\n{r.stderr or ''}"
     return classify_auth(r.returncode, text)
 
 
+_LOGIN_ERROR = {
+    "api-key": "Claude Code is signed in with an Anthropic API key or Console account, not a Claude subscription.",
+    "signed-out": "Claude Code is not signed in to a Claude subscription.",
+    "unknown": "Freefall could not confirm that Claude Code is signed in with a Claude subscription.",
+}
+_LOGIN_CACHE: dict[tuple[str, tuple[tuple[str, str], ...]], str] = {}
+
+
+def _login_state(claude: str, env: dict[str, str]) -> str:
+    """The login category, probed once per process for this binary and environment."""
+    key = (claude, tuple(sorted(env.items())))
+    state = _LOGIN_CACHE.get(key)
+    if state is None:
+        state = login_status(claude, env=env)
+        _LOGIN_CACHE[key] = state
+    return state
+
+
 # ------------------------------------------------------------------ launching Claude
 def launch_argv(claude: str, instructions: str, model: str = "", effort: str = "") -> list[str]:
     """The locked-down `claude --print` command line: pure text/vision model,
     no tools, no MCP, no user/project settings, hooks, skills or saved sessions.
-    `--bare` is never passed: it disables subscription sign-in."""
+    `--bare` is never passed: it disables subscription sign-in.
+    Admin-managed policy settings remain trusted; `--safe-mode` does not disable them."""
     argv = [
         claude,
         "--print",
@@ -252,13 +272,6 @@ def user_message(blocks: list[dict]) -> dict:
 
 
 _LIVE_PIDS: set[int] = set()
-_REAPING: set[asyncio.Task] = set()
-
-
-def _keep_reaping(reaper: asyncio.Task) -> None:
-    _REAPING.discard(reaper)
-    if not reaper.cancelled():
-        reaper.exception()
 
 
 @atexit.register
@@ -277,30 +290,52 @@ def _signal(pid: int, sig: int) -> None:
             pass
 
 
-async def _reap(proc: asyncio.subprocess.Process, graceful: bool) -> None:
-    """Close a finished CLI: stdin closed first, then SIGTERM/SIGKILL if it lingers."""
+async def _reap(
+    proc: asyncio.subprocess.Process, graceful: bool, deadline: float | None = None, kill_now: bool = False
+) -> bool:
+    """Close a finished CLI: stdin closed first, then SIGTERM/SIGKILL if it lingers.
+    Returns False when a graceful exit did not happen before `deadline`."""
+    loop = asyncio.get_running_loop()
+    in_time = True
     try:
-        if graceful and proc.returncode is None:
+        if graceful and proc.returncode is None and not kill_now:
             try:
                 if proc.stdin and not proc.stdin.is_closing():
                     proc.stdin.close()
-                async with asyncio.timeout(1.5):
-                    await proc.wait()
-            except (TimeoutError, ProcessLookupError, OSError):
+            except (ProcessLookupError, OSError):
                 pass
-        if proc.returncode is None:
-            _signal(proc.pid, signal.SIGTERM)
+            wait_until = loop.time() + 1.5
+            if deadline is not None:
+                wait_until = min(wait_until, deadline)
             try:
-                async with asyncio.timeout(2):
+                async with asyncio.timeout_at(wait_until):
                     await proc.wait()
             except TimeoutError:
-                _signal(proc.pid, signal.SIGKILL)
+                if deadline is not None and loop.time() >= deadline:
+                    in_time = False
+        if not kill_now and proc.returncode is None:
+            _signal(proc.pid, signal.SIGTERM)
+            wait_until = loop.time() + 2
+            if deadline is not None:
+                wait_until = min(wait_until, deadline)
+            if deadline is None or wait_until > loop.time():
                 try:
-                    await proc.wait()
-                except ProcessLookupError:
-                    pass
+                    async with asyncio.timeout_at(wait_until):
+                        await proc.wait()
+                except TimeoutError:
+                    if deadline is not None and loop.time() >= deadline:
+                        in_time = False
+            elif deadline is not None:
+                in_time = False
+        if proc.returncode is None:
+            _signal(proc.pid, signal.SIGKILL)
+            try:
+                await proc.wait()
+            except ProcessLookupError:
+                pass
     finally:
         _LIVE_PIDS.discard(proc.pid)
+    return in_time
 
 
 class ClaudeProvider:
@@ -320,7 +355,7 @@ class ClaudeProvider:
         turn_timeout_s: float = 90.0,
     ):
         self.model = DEFAULT_MODEL if model in ("", "default") else model
-        self.name = f"claude:{self.model}"
+        self.name = f"claude-code:{self.model}"
         self.claude_bin = claude_bin
         self.workdir = workdir
         self.effort = effort
@@ -341,6 +376,10 @@ class ClaudeProvider:
         self.timing = StreamTiming()
         if not self.claude_bin:
             raise ProviderError(ownership_issue() or INSTALL_HINT)
+        env = child_env(self.claude_bin)
+        state = _login_state(self.claude_bin, env)
+        if state != "claude":
+            raise ProviderError(f"{_LOGIN_ERROR.get(state, _LOGIN_ERROR['unknown'])} {SIGN_IN_HINT}")
         instructions, blocks = build_input(messages, images)
         argv = launch_argv(self.claude_bin, instructions, self.model, self.effort)
         if self.workdir:
@@ -349,11 +388,11 @@ class ClaudeProvider:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=self.workdir,
-                env=child_env(self.claude_bin),
+                env=env,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                limit=32 * 1024 * 1024,
+                limit=_LINE_LIMIT,
                 start_new_session=True,
             )
         except OSError as exc:
@@ -361,7 +400,8 @@ class ClaudeProvider:
         _LIVE_PIDS.add(proc.pid)
         err: deque[str] = deque(maxlen=20)
         err_task = asyncio.create_task(_drain_stderr(proc, err))
-        reaper: asyncio.Task | None = None
+        reaped = False
+        timed_out = False
         finished = False
         yielded = False
         assistant_text: list[str] = []
@@ -370,46 +410,64 @@ class ClaudeProvider:
             return ProviderError(f"Claude tried to use {what}, which Freefall does not allow; the step was stopped")
 
         try:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self.turn_timeout_s
             try:
                 assert proc.stdin and proc.stdout
-                proc.stdin.write((json.dumps(user_message(blocks), separators=(",", ":")) + "\n").encode())
-                await proc.stdin.drain()
+                async with asyncio.timeout_at(deadline):
+                    proc.stdin.write((json.dumps(user_message(blocks), separators=(",", ":")) + "\n").encode())
+                    await proc.stdin.drain()
             except (BrokenPipeError, ConnectionResetError) as exc:
                 raise ProviderError("the Claude CLI closed its input") from exc
-            deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
+            init_ok = False
             while True:
-                if deadline - asyncio.get_running_loop().time() <= 0:
+                if deadline - loop.time() <= 0:
                     raise TimeoutError
                 try:
                     async with asyncio.timeout_at(deadline):
                         line = await proc.stdout.readline()
-                except ValueError:
-                    continue  # an oversized line: skip it rather than stall
+                except (ValueError, asyncio.LimitOverrunError) as exc:
+                    raise ProviderError("the Claude CLI sent an oversized line; the step was stopped") from exc
                 if not line:
-                    rc = await proc.wait()
-                    await asyncio.gather(err_task, return_exceptions=True)
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            rc = await proc.wait()
+                            await asyncio.gather(err_task, return_exceptions=True)
+                    except TimeoutError:
+                        raise
                     tail = " | ".join(list(err)[-3:])[-400:]
                     raise ProviderError(
                         f"the Claude CLI stopped before finishing the turn (exit {rc})" + (f": {tail}" if tail else "")
                     )
                 try:
                     ev = json.loads(line)
-                except ValueError:
-                    continue
+                except ValueError as exc:
+                    raise ProviderError("the Claude CLI sent a malformed line; the step was stopped") from exc
                 if not isinstance(ev, dict):
-                    continue
+                    raise ProviderError("the Claude CLI sent a malformed event; the step was stopped")
                 kind = ev.get("type")
-                if kind == "system":
-                    if ev.get("subtype") == "init":
+                if kind == "system" and ev.get("subtype") == "init":
+                    tools = ev.get("tools")
+                    mcp = ev.get("mcp_servers")
+                    if not isinstance(tools, list) or not isinstance(mcp, list):
+                        raise ProviderError(
+                            "the Claude CLI did not report its tools and MCP servers; the step was stopped"
+                        )
+                    if tools:
+                        raise ProviderError(
+                            "the Claude CLI started with tools enabled, which Freefall does not allow; the step was stopped"
+                        )
+                    if mcp:
+                        raise ProviderError(
+                            "the Claude CLI started with MCP servers, which Freefall does not allow; the step was stopped"
+                        )
+                    if not init_ok:
+                        init_ok = True
                         self.timing.mark_headers()
-                        if ev.get("tools"):
-                            raise ProviderError(
-                                "the Claude CLI started with tools enabled, which Freefall does not allow; the step was stopped"
-                            )
-                        if ev.get("mcp_servers"):
-                            raise ProviderError(
-                                "the Claude CLI started with MCP servers, which Freefall does not allow; the step was stopped"
-                            )
+                elif not init_ok:
+                    raise ProviderError(
+                        "the Claude CLI did not start with a valid system/init reporting its tools and MCP servers; the step was stopped"
+                    )
                 elif kind == "stream_event":
                     event = ev.get("event") or {}
                     if not isinstance(event, dict):
@@ -473,7 +531,6 @@ class ClaudeProvider:
                             if isinstance(block, dict) and block.get("type") not in ("text", "image"):
                                 raise fail_tool(f"a {block.get('type') or 'unknown'} block")
                 elif kind == "result":
-                    finished = True
                     usage = ev.get("usage") or {}
                     if isinstance(usage, dict):
                         if usage.get("input_tokens") is not None:
@@ -485,6 +542,7 @@ class ClaudeProvider:
                     result_text = ev.get("result") if isinstance(ev.get("result"), str) else ""
                     if ev.get("is_error") or ev.get("subtype") != "success":
                         raise ProviderError(claude_error("Claude error", result_text or ev.get("subtype")))
+                    finished = True
                     if not yielded:
                         text = result_text or "".join(assistant_text)
                         if text.strip():
@@ -498,21 +556,22 @@ class ClaudeProvider:
                     raise ProviderError(claude_error("Claude error", msg or error))
             if not finished:
                 raise ProviderError("the Claude CLI stopped before finishing the turn")
+            reaped = True
+            if not await _reap(proc, graceful=True, deadline=deadline):
+                raise TimeoutError
         except TimeoutError as exc:
+            timed_out = True
             raise ProviderError(f"the Claude turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
-            finished = finished and proc.returncode is None
-            # A finished turn is closed in the background so its shutdown never
-            # delays the next one; a stopped or failed turn is stopped now.
             try:
-                reaper = asyncio.create_task(_reap(proc, graceful=finished))
-                _REAPING.add(reaper)
-                reaper.add_done_callback(_keep_reaping)
-            except RuntimeError:
-                pass  # the event loop is already shutting down
-            if err_task:
-                err_task.cancel()
-            self.timing.mark_done()
+                if not reaped:
+                    await _reap(proc, graceful=False, kill_now=timed_out)
+            finally:
+                if err_task:
+                    err_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await err_task
+                self.timing.mark_done()
 
 
 async def _drain_stderr(proc: asyncio.subprocess.Process, err: deque[str]) -> None:

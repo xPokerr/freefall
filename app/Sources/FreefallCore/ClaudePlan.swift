@@ -43,14 +43,20 @@ public enum ClaudePlan {
         public var canSignIn: Bool { [.signedOut, .apiKey, .unknown].contains(self) }
     }
 
-    /// The absolute path of the first trusted `claude`. An explicit choice
-    /// (FREEFALL_CLAUDE_BIN) must be absolute and trusted, and nothing else is
-    /// tried. Same folders and trust rule as `ChatGPTPlan.find`.
+    /// The absolute path of the first trusted `claude`: usual install folders
+    /// only (PATH is ignored), or an explicit choice (FREEFALL_CLAUDE_BIN) that
+    /// must be absolute and trusted. Same usual folders and trust rule as `ChatGPTPlan.find`.
     public static func find(path: String?, home: String, explicit: String? = nil, nvmBins: [String] = [],
                             cwd: String? = FileManager.default.currentDirectoryPath,
                             isTrusted: (String) -> Bool) -> String? {
-        ChatGPTPlan.findExecutable("claude", path: path, home: home, explicit: explicit, nvmBins: nvmBins,
+        ChatGPTPlan.findExecutable("claude", path: nil, home: home, explicit: explicit, nvmBins: nvmBins,
                                    cwd: cwd, isTrusted: isTrusted)
+    }
+
+    /// "Claude plan" is selectable only with a subscription sign-in, unless
+    /// it is already selected (so the user can still turn it off).
+    public static func selectable(provider name: String, selected: String, signIn: SignIn) -> Bool {
+        name != providerName || name == selected || signIn.usable
     }
 
     /// The environment `claude auth status` gets: no keys, PATH of trusted
@@ -80,11 +86,11 @@ public enum ClaudePlan {
         let method = (obj["authMethod"] as? String ?? "").lowercased()
         let subscription = (obj["subscriptionType"] as? String ?? "").lowercased()
         let planTier = obj["planTier"] as? String ?? ""
+        if method.contains("api") || method.contains("console") { return .apiKey }
         if ["claude.ai", "claudeai", "oauth"].contains(method) || (!subscription.isEmpty && subscription != "none")
             || !planTier.isEmpty {
             return .claude
         }
-        if method.contains("api") || method.contains("console") { return .apiKey }
         return .unknown
     }
 }

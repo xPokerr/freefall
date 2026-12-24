@@ -111,6 +111,7 @@ import Testing
         #expect(Disclosure.company(vendor: "chatgpt") == "OpenAI" && Disclosure.company(vendor: "codex") == "OpenAI")
         // The Claude plan sends screenshots to Anthropic through the Claude Code CLI, with no API key.
         #expect(Disclosure.company(vendor: "claude") == "Anthropic")
+        #expect(Disclosure.company(vendor: "claude-code") == "Anthropic")
         #expect(Disclosure.recipients(provider: ClaudePlan.providerName, liveProvider: nil, openAIKey: false) == ["Anthropic"])
         #expect(Disclosure.recipients(provider: ChatGPTPlan.providerName, liveProvider: nil, openAIKey: false) == ["OpenAI"])
         let text = Disclosure.firstRun(provider: ChatGPTPlan.providerName, model: nil, liveProvider: "gemini-live:gemini-4-live",

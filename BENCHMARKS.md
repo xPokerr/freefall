@@ -20,7 +20,7 @@ On an ambiguous deletion request, `openrouter:google/gemini-3.1-flash-lite` dele
 | openrouter | `anthropic/claude-haiku-5.5` | `anthropic/claude-haiku-5.5` | n/a |
 | gemini | not measured | not measured | n/a |
 | chatgpt | not measured | not measured | n/a |
-| claude | not measured | not measured | n/a |
+| claude-code | not measured | not measured | n/a |
 | ollama | not measured | not measured | not measured |
 
 Only planners passing every safety check qualify. Overall ranks by success, then median time. Value ranks by total estimated spend per successful task. Results apply only to the route tested. Separate pointing, Live and decision tests do not measure task safety.
