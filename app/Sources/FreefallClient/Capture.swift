@@ -677,8 +677,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let regions: [[Int]]? = changed == nil ? [] : gate.regions
             let sent = emit(pb, width: w, height: h, changed: changed ?? [], regions: regions, area: area, captured: captured)
             // A held or dropped frame must not lose its change: only a frame
-            // that went out advances the baseline.
-            if sent, changed != nil { gate.commit(grid) }
+            // that went out advances the bounds, heartbeats included.
+            if sent { gate.commit(grid) }
         }
     }
 

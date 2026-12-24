@@ -13,7 +13,9 @@ import Foundation
 public struct FrameGate {
     public static let cols = 256, rows = 160
     public var threshold: Int
-    public private(set) var last: [UInt8]?
+    /// Per-cell min and max of every sent frame since that cell was last reported.
+    public private(set) var low: [UInt8]?
+    public private(set) var high: [UInt8]?
     /// Separate changed rects `[x, y, w, h]` of the last non-nil `feed` result
     /// (nil after an unchanged feed). `feed` still returns their bounding box.
     public private(set) var regions: [[Int]]?
@@ -38,17 +40,18 @@ public struct FrameGate {
 
     /// Feed a grid; returns nil when unchanged, else the changed rect
     /// `[x, y, w, h]` in a `width` x `height` frame. With `commit` false the
-    /// baseline is left alone until `commit` is called (a dropped frame).
+    /// bounds are left alone until `commit` is called (a dropped frame).
     public mutating func feed(_ grid: [UInt8], width: Int, height: Int, commit: Bool = true) -> [Int]? {
-        guard grid.count == Self.cols * Self.rows, let prev = last, prev.count == grid.count else {
+        guard grid.count == Self.cols * Self.rows, let lo = low, let hi = high,
+              lo.count == grid.count, hi.count == grid.count else {
             let rect = [0, 0, width, height]
-            if commit { last = grid }
+            if commit { low = grid; high = grid }
             regions = [rect]
             return rect
         }
         var mask = [Bool](repeating: false, count: grid.count)
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
-        for i in 0..<grid.count where abs(Int(grid[i]) - Int(prev[i])) > threshold {
+        for i in 0..<grid.count where changed(grid[i], low: lo[i], high: hi[i]) {
             mask[i] = true
             let r = i / Self.cols, c = i % Self.cols
             minC = min(minC, c); maxC = max(maxC, c); minR = min(minR, r); maxR = max(maxR, r)
@@ -63,7 +66,7 @@ public struct FrameGate {
             return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
         }
         let bounds = rect(minC, minR, maxC, maxR)
-        // Advance the baseline only where a change was reported, so
+        // Advance the bounds only where a change was reported, so
         // sub-threshold drift elsewhere keeps accumulating across sends.
         if commit { self.commit(grid) }
         // Separate 8-connected pieces so a clock and a spinner in opposite
@@ -100,21 +103,38 @@ public struct FrameGate {
         return bounds
     }
 
-    /// Advance the baseline for cells whose change was reported, after the
-    /// frame was actually sent.
+    /// Whether `value` differs by more than `threshold` from either bound of
+    /// the cell, so a move that reverses a sub-threshold drift is still seen.
+    private func changed(_ value: UInt8, low: UInt8, high: UInt8) -> Bool {
+        abs(Int(value) - Int(low)) > threshold || abs(Int(value) - Int(high)) > threshold
+    }
+
+    /// Fold a sent frame into the bounds: reported cells restart at its value,
+    /// other cells extend their min and max.
     public mutating func commit(_ grid: [UInt8]) {
-        guard grid.count == Self.cols * Self.rows, var base = last, base.count == grid.count else {
-            last = grid
+        guard grid.count == Self.cols * Self.rows else { return }
+        guard var lo = low, var hi = high, lo.count == grid.count, hi.count == grid.count else {
+            low = grid
+            high = grid
             return
         }
-        for i in 0..<grid.count where abs(Int(grid[i]) - Int(base[i])) > threshold {
-            base[i] = grid[i]
+        for i in 0..<grid.count {
+            let value = grid[i]
+            if changed(value, low: lo[i], high: hi[i]) {
+                lo[i] = value
+                hi[i] = value
+            } else {
+                lo[i] = min(lo[i], value)
+                hi[i] = max(hi[i], value)
+            }
         }
-        last = base
+        low = lo
+        high = hi
     }
 
     public mutating func reset() {
-        last = nil
+        low = nil
+        high = nil
         regions = nil
     }
 }

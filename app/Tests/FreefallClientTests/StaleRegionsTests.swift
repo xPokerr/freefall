@@ -55,6 +55,88 @@ struct StaleRegionsTests {
         #expect(history.isStale(seq: 1, now: 3.0, point: mid))
     }
 
+    @Test func reversingASubThresholdMoveFromASentNoiseFrameIsStale() {
+        let cols = Self.cols
+        let targetCell = 80 * cols + 128  // frame rect [640, 400, 5, 5]
+        let noiseCell = 2 * cols + 250  // far top-right corner
+        for (model, next) in [(86, 74), (74, 86)] {
+            var gate = FrameGate()
+            var history = FrameHistory(staleMs: 1500)
+            var grid = [UInt8](repeating: 80, count: cols * Self.rows)
+            #expect(gate.feed(grid, width: Self.w, height: Self.h) == [0, 0, Self.w, Self.h])
+            history.record(seq: 1, ts: 0.0, changedRegions: gate.regions)
+
+            // Distant noise sends a frame whose sub-threshold target move the
+            // model then uses (seq 2); the target must not be in its regions.
+            grid[targetCell] = UInt8(model)
+            grid[noiseCell] = 200
+            #expect(gate.feed(grid, width: Self.w, height: Self.h) != nil)
+            #expect(gate.regions?.contains([640, 400, 5, 5]) == false)
+            history.record(seq: 2, ts: 1.0, changedRegions: gate.regions)
+
+            // Returning toward the old baseline moves more than threshold.
+            grid[targetCell] = UInt8(next)
+            grid[noiseCell] = 80
+            #expect(gate.feed(grid, width: Self.w, height: Self.h) != nil)
+            #expect(gate.regions?.contains([640, 400, 5, 5]) == true)
+            history.record(seq: 3, ts: 2.0, changedRegions: gate.regions)
+
+            #expect(history.isStale(seq: 2, now: 4.0, point: (642, 402)))
+        }
+    }
+
+    @Test func sentHeartbeatAtTheTargetIsStaleAfterAReversal() throws {
+        var options = CaptureOptions()
+        options.hidePasswordManagers = false
+        var frames = [CapturedFrame]()
+        let capture = ScreenCapturer(options: options, clock: SessionClock()) { frames.append($0) }
+        capture.display = SecureFieldMaskTests.area
+        capture.fullDisplay = SecureFieldMaskTests.area
+        capture.secureFields = { _ in .mask([]) }
+        let pb = try SecureFieldMaskTests.white()
+        func paint(_ xs: ClosedRange<Int>, _ ys: ClosedRange<Int>, _ value: UInt8) throws {
+            CVPixelBufferLockBaseAddress(pb, [])
+            defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+            let base = try #require(CVPixelBufferGetBaseAddress(pb)).assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRow(pb)
+            for y in ys {
+                for x in xs {
+                    let o = y * stride + x * 4
+                    base[o] = value
+                    base[o + 1] = value
+                    base[o + 2] = value
+                }
+            }
+        }
+        try paint(0...159, 0...119, 80)
+        capture.process(pb, status: .complete, displayTime: nil, captured: nil)
+        #expect(frames.count == 1)
+        let first = try #require(frames.first)
+
+        // Sub-threshold move at the target, sent only because a heartbeat is due.
+        try paint(72...87, 52...67, 86)
+        capture.lastSent = -10
+        capture.process(pb, status: .complete, displayTime: nil, captured: nil)
+        #expect(frames.count == 2)
+        let heartbeat = try #require(frames.last)
+        #expect(heartbeat.changedRect == [] && heartbeat.historyRegions == [])
+
+        // Reversal: 12 below the value the model saw in the heartbeat.
+        try paint(72...87, 52...67, 74)
+        capture.process(pb, status: .complete, displayTime: nil, captured: nil)
+        #expect(frames.count == 3)
+        let reversal = try #require(frames.last)
+        let regions = try #require(reversal.historyRegions)
+        #expect(regions.contains { r in
+            r.count == 4 && 80 + 48 >= r[0] && 80 - 48 <= r[0] + r[2] && 60 + 48 >= r[1] && 60 - 48 <= r[1] + r[3]
+        })
+        var history = FrameHistory(staleMs: 1500)
+        history.record(seq: 1, ts: 0.0, changedRegions: first.historyRegions)
+        history.record(seq: 2, ts: 1.0, changedRegions: heartbeat.historyRegions)
+        history.record(seq: 3, ts: 2.0, changedRegions: regions)
+        #expect(history.isStale(seq: 2, now: 4.0, point: (80, 60)))
+    }
+
     @Test func gateKeepsUnsentChangesForTheNextFrame() {
         var gate = FrameGate()
         var grid = [UInt8](repeating: 80, count: Self.cols * Self.rows)

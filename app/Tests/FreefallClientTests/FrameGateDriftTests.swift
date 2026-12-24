@@ -41,6 +41,23 @@ struct FrameGateDriftTests {
         #expect(gate.feed(grid, width: 1280, height: 800) == nil)
     }
 
+    @Test func sentHeartbeatExtendsBoundsSoAReversalIsReported() {
+        var gate = FrameGate(threshold: 6)
+        let cols = FrameGate.cols
+        var grid = [UInt8](repeating: 80, count: cols * FrameGate.rows)
+        let targetCell = 80 * cols + 128  // frame rect [640, 400, 5, 5]
+        #expect(gate.feed(grid, width: 1280, height: 800) == [0, 0, 1280, 800])
+
+        // A heartbeat carrying a sub-threshold move: no region, but sent.
+        grid[targetCell] = 86
+        #expect(gate.feed(grid, width: 1280, height: 800, commit: false) == nil)
+        gate.commit(grid)
+        #expect(gate.low?[targetCell] == 80 && gate.high?[targetCell] == 86)
+
+        grid[targetCell] = 74
+        #expect(gate.feed(grid, width: 1280, height: 800) == [640, 400, 5, 5])
+    }
+
     @Test func gridsOfAnotherShapeAreAFullChange() {
         var gate = FrameGate()
         var grid = [UInt8](repeating: 80, count: 100)  // equal lengths, not cols * rows
