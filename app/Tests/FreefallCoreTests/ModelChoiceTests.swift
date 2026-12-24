@@ -53,6 +53,29 @@ import Testing
         #expect(ModelChoice.offer(provider: "Local", chatgpt: .missing, keySaved: noKeys) == nil)
     }
 
+    @Test func claudePlanIsOfferedOnlyWithASubscriptionAndAfterChatGPT() {
+        let offer = ModelChoice.offer(provider: "Demo", chatgpt: .signedOut, claude: .claude, keySaved: noKeys)
+        #expect(offer?.provider == ClaudePlan.providerName)
+        #expect(offer?.title == "Use my Claude plan")
+        #expect(offer?.note.contains("You are signed in to Claude") == true)
+        // ChatGPT stays first when both are signed in.
+        let both = ModelChoice.offer(provider: "Demo", chatgpt: .chatgpt, claude: .claude, keySaved: noKeys)
+        #expect(both?.provider == ChatGPTPlan.providerName)
+        for state in [ClaudePlan.SignIn.unchecked, .missing, .apiKey, .signedOut, .unknown] {
+            let none = ModelChoice.offer(provider: "Demo", chatgpt: .signedOut, claude: state, keySaved: noKeys)
+            #expect(none?.provider == nil, "\(state)")
+        }
+        // A saved key still comes after both plans; Claude never needs a key of its own.
+        let key = ModelChoice.offer(provider: "Demo", chatgpt: .missing, claude: .signedOut, keySaved: { $0 == "GEMINI_API_KEY" })
+        #expect(key?.provider == "Gemini")
+        #expect(ModelChoice.offer(provider: ClaudePlan.providerName, chatgpt: .missing, claude: .claude, keySaved: noKeys) == nil)
+        #expect(ModelChoice.providerAfterClaudeOff(previous: "Demo") == ModelChoice.defaultProvider)
+        #expect(ModelChoice.providerAfterClaudeOff(previous: nil) == ModelChoice.defaultProvider)
+        #expect(ModelChoice.providerAfterClaudeOff(previous: ClaudePlan.providerName) == ModelChoice.defaultProvider)
+        #expect(ModelChoice.providerAfterClaudeOff(previous: "Anthropic") == "Anthropic")
+        #expect(ModelChoice.providerAfterClaudeOff(previous: "gone") == ModelChoice.defaultProvider)
+    }
+
     @Test func savingAKeyLeavesTheDemoModel() {
         #expect(ModelChoice.providerAfterSavingKey(current: "Demo", account: "ANTHROPIC_API_KEY") == "Anthropic")
         #expect(ModelChoice.providerAfterSavingKey(current: "Demo", account: "OPENAI_API_KEY") == "OpenAI")

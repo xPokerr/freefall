@@ -34,9 +34,11 @@ extension AppState {
 
     /// What the popover offers while the selected model cannot do real work
     /// (the Demo model, or a provider with no key): the ChatGPT plan when the
-    /// Codex CLI is signed in, else a provider whose key is saved, else Settings.
+    /// Codex CLI is signed in, then the Claude plan when the Claude Code CLI
+    /// is signed in with a subscription, else a provider whose key is saved,
+    /// else Settings.
     var modelOffer: ModelChoice.Offer? {
-        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
+        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, claude: claudeSignIn, keySaved: keyIsSaved)
     }
 
     /// The offer's button. Returns false when there is nothing to switch to
@@ -47,6 +49,8 @@ extension AppState {
         guard let name = modelOffer?.provider else { return false }
         if name == ChatGPTPlan.providerName {
             setUseChatGPTPlan(true)
+        } else if name == ClaudePlan.providerName {
+            setUseClaudePlan(true)
         } else {
             provider = name
             model = ModelChoice.preselectedModel(provider: name)
@@ -257,6 +261,13 @@ extension AppState {
                 case .signedOut?: self.chatgptSignIn = .signedOut
                 case .missing?: self.chatgptSignIn = .missing
                 default: self.chatgptSignIn = .unknown
+                }
+                switch found[.claude] {
+                case .signedIn?: self.claudeSignIn = .claude
+                case .apiKeyOnly?: self.claudeSignIn = .apiKey
+                case .signedOut?: self.claudeSignIn = .signedOut
+                case .missing?: self.claudeSignIn = .missing
+                default: self.claudeSignIn = .unknown
                 }
             }
         }

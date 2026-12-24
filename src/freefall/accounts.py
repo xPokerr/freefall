@@ -12,16 +12,15 @@ Same boundary as the ChatGPT plan provider (providers/chatgpt.py):
   tokens; the CLI keeps its own state. The output is reduced to a category and
   dropped (it can hold an email address or a masked key).
 
-Only a ChatGPT sign-in can be used as a model today (`chatgpt:`). Anthropic's
-terms do not let other apps route requests through a Claude Free, Pro, Max or
-Ultra plan, so a signed-in Claude Code leads to an Anthropic API key instead.
-There is no Antigravity route yet. Kept in step with
+A ChatGPT sign-in (`chatgpt:`) and a Claude subscription sign-in (`claude:`)
+can be used as a model with no API key; a Claude Code signed in with an
+Anthropic API key is not a subscription, so it stays api-key-only. There is
+no Antigravity route yet. Kept in step with
 app/Sources/FreefallCore/AgentAccounts.swift.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
@@ -30,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .providers import chatgpt
+from .providers import chatgpt, claude
 
 TIMEOUT = 5.0  # seconds per status command
 LIMIT = 64 * 1024  # bytes of output read, at most
@@ -57,17 +56,12 @@ def _classify_codex(code: int, text: str) -> str:
 
 
 def _classify_claude(code: int, text: str) -> str:
-    if code != 0:
-        return SIGNED_OUT
-    start, end = text.find("{"), text.rfind("}")
-    try:
-        data = json.loads(text[start : end + 1]) if start >= 0 < end else None
-    except ValueError:
-        return UNKNOWN
-    logged_in = data.get("loggedIn") if isinstance(data, dict) else None
-    if not isinstance(logged_in, bool):
-        return UNKNOWN
-    return SIGNED_IN if logged_in else SIGNED_OUT
+    return {
+        "claude": SIGNED_IN,
+        "api-key": API_KEY_ONLY,
+        "signed-out": SIGNED_OUT,
+        "unknown": UNKNOWN,
+    }[claude.classify_auth(code, text)]
 
 
 def _classify_exit(code: int, text: str) -> str:
@@ -91,7 +85,7 @@ CLIS = (
         "claude",
         ("auth", "status"),
         "Claude",
-        "an Anthropic API key (other apps may not use a Claude plan)",
+        "provider claude: (no API key)",
         _classify_claude,
     ),
     AgentCLI(
@@ -114,6 +108,8 @@ def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = N
     env = os.environ if env is None else env
     if cli.id == "codex":
         return chatgpt.find_codex(None, env=env, home=home)
+    if cli.id == "claude":
+        return claude.find_claude(None, env=env, home=home)
     seen: set[str] = set()
     for folder in [*chatgpt._candidate_dirs(home or Path.home()), *chatgpt._path_dirs(env)]:
         if folder in seen or not chatgpt._safe_owner(Path(folder)):

@@ -18,7 +18,7 @@ VENDORS: dict[str, str] = {
     "openai-realtime": "openai_realtime",
     "realtime": "openai_realtime",
     "anthropic": "anthropic",
-    "claude": "anthropic",
+    "claude": "claude",
     "gemini": "gemini",
     "google": "gemini",
     "gemini-live": "gemini_live",
@@ -60,7 +60,12 @@ def spec_problem(spec: str) -> str | None:
     vendor, model = split_spec(spec)
     if VENDORS.get(vendor) is None:
         return f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}"
-    if not model and vendor not in ("fake", "chatgpt", "codex"):  # chatgpt: = Codex's default model
+    if not model and vendor not in (
+        "fake",
+        "chatgpt",
+        "codex",
+        "claude",
+    ):  # chatgpt: = Codex's default model; claude: = the fast haiku alias
         return f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>"
     return None
 

@@ -61,7 +61,7 @@ struct OnboardingKeyForm {
 }
 
 /// Step 1, Agent: accounts already signed in on this Mac first ("Use
-/// ChatGPT"), then Configure manually (a key into the login Keychain,
+/// ChatGPT", "Use Claude"), then Configure manually (a key into the login Keychain,
 /// checked before it is saved, or Ollama on this Mac), then the Demo model.
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
@@ -199,6 +199,10 @@ extension OnboardingView {
                     ChatGPTSignInControls(state: state)
                 }
             }
+            if !checkingAccounts, [.signedOut, .apiKeyOnly].contains(state.agentAccounts[.claude]) {
+                Text("Claude Code is on this Mac but not signed in with a Claude subscription. \(ClaudePlan.signInHint)")
+                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             Text("Freefall only asks each tool whether it is signed in. It never opens their sign-in files.")
                 .font(.caption).foregroundStyle(OB.ink2)
         }
@@ -287,6 +291,10 @@ extension OnboardingView {
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {
                         Label("ChatGPT plan: \(state.chatgptSignIn.summary)", systemImage: "info.circle")
+                            .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !state.claudeSignIn.usable, state.claudeSignIn != .unchecked, state.claudeSignIn != .missing {
+                        Label("Claude plan: \(state.claudeSignIn.summary)", systemImage: "info.circle")
                             .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                     }
                 }

@@ -283,7 +283,7 @@ def changes(step: Step, data: dict, before: dict) -> list[str]:
 
 
 PICKS = ROOT / "src/freefall/model_picks.json"
-ROUTES = ("openai", "anthropic", "openrouter", "gemini", "chatgpt", "ollama")
+ROUTES = ("openai", "anthropic", "openrouter", "gemini", "chatgpt", "claude", "ollama")
 
 
 def score(provider: str, rows: list[dict]) -> dict:

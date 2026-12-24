@@ -101,6 +101,16 @@ public enum ChatGPTPlan {
     public static func find(path: String?, home: String, explicit: String? = nil, nvmBins: [String] = [],
                             cwd: String? = FileManager.default.currentDirectoryPath,
                             isTrusted: (String) -> Bool) -> String? {
+        findExecutable("codex", path: path, home: home, explicit: explicit, nvmBins: nvmBins, cwd: cwd,
+                       isTrusted: isTrusted)
+    }
+
+    /// `find` for any agent CLI binary, so Claude Code uses the same folders
+    /// and trust rule as Codex.
+    public static func findExecutable(_ binary: String, path: String?, home: String, explicit: String? = nil,
+                                      nvmBins: [String] = [],
+                                      cwd: String? = FileManager.default.currentDirectoryPath,
+                                      isTrusted: (String) -> Bool) -> String? {
         if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
             let p = (explicit as NSString).expandingTildeInPath
             return p.hasPrefix("/") && isTrusted(p) ? p : nil
@@ -108,7 +118,7 @@ public enum ChatGPTPlan {
         var seen = Set<String>()
         for dir in candidateDirectories(home: home, nvmBins: nvmBins) + pathDirectories(path, cwd: cwd)
         where dir.hasPrefix("/") && seen.insert(dir).inserted {
-            let candidate = (dir as NSString).appendingPathComponent("codex")
+            let candidate = (dir as NSString).appendingPathComponent(binary)
             if isTrusted(candidate) { return candidate }
         }
         return nil
