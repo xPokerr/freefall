@@ -133,8 +133,8 @@ import Testing
 
     @Test func staleTargets() {
         var h = FrameHistory(staleMs: 1500)
-        h.record(seq: 1, ts: 0.0, changedRect: nil)
-        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 100, 100])
+        h.record(seq: 1, ts: 0.0, changedRegions: nil)
+        h.record(seq: 2, ts: 1.0, changedRegions: [[0, 0, 100, 100]])
         // young command: never stale
         #expect(!h.isStale(seq: 1, now: 1.0))
         // old, and the screen changed since: stale
@@ -149,13 +149,37 @@ import Testing
         #expect(!h.isStale(seq: nil, now: 9.0))
     }
 
+    @Test func staleTargetsUseEachChangedRegion() {
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRegions: [[0, 0, 1280, 800]])
+        // Clock top-right and spinner bottom-left: together their bounding box
+        // covers the whole screen, but neither region is near the middle.
+        h.record(seq: 2, ts: 1.0, changedRegions: [[1200, 0, 80, 40], [0, 700, 60, 100]])
+        #expect(!h.isStale(seq: 1, now: 3.0, point: (640, 400)))
+        // A real change near either corner still rejects.
+        #expect(h.isStale(seq: 1, now: 3.0, point: (1250, 20)))
+        #expect(h.isStale(seq: 1, now: 3.0, point: (10, 760)))
+        // A change at the target rejects too.
+        h.record(seq: 3, ts: 2.0, changedRegions: [[620, 380, 40, 40]])
+        #expect(h.isStale(seq: 1, now: 3.0, point: (640, 400)))
+        // Unknown or malformed regions still mean "assume changed".
+        var unknown = FrameHistory(staleMs: 1500)
+        unknown.record(seq: 1, ts: 0.0, changedRegions: [[0, 0, 1280, 800]])
+        unknown.record(seq: 2, ts: 1.0, changedRegions: nil)
+        #expect(unknown.isStale(seq: 1, now: 2.0, point: (640, 400)))
+        var malformed = FrameHistory(staleMs: 1500)
+        malformed.record(seq: 1, ts: 0.0, changedRegions: [[0, 0, 1280, 800]])
+        malformed.record(seq: 2, ts: 1.0, changedRegions: [[0, 0, 1]])
+        #expect(malformed.isStale(seq: 1, now: 2.0, point: (640, 400)))
+    }
+
     @Test func heartbeatsNeverMakeACommandStale() {
         var h = FrameHistory(staleMs: 1500)
-        h.record(seq: 1, ts: 0.0, changedRect: [0, 0, 872, 576])
-        h.record(seq: 2, ts: 1.0, changedRect: [])  // heartbeat: same picture
-        h.record(seq: 3, ts: 2.0, changedRect: [])
+        h.record(seq: 1, ts: 0.0, changedRegions: [[0, 0, 872, 576]])
+        h.record(seq: 2, ts: 1.0, changedRegions: [])  // heartbeat: same picture
+        h.record(seq: 3, ts: 2.0, changedRegions: [])
         #expect(!h.isStale(seq: 1, now: 3.0, point: (100, 100)))
-        h.record(seq: 4, ts: 2.5, changedRect: nil)  // unknown region still counts
+        h.record(seq: 4, ts: 2.5, changedRegions: nil)  // unknown region still counts
         #expect(h.isStale(seq: 1, now: 3.0, point: (100, 100)))
     }
 }

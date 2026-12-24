@@ -14,6 +14,9 @@ public struct FrameGate {
     public static let cols = 256, rows = 160
     public var threshold: Int
     public private(set) var last: [UInt8]?
+    /// Separate changed rects `[x, y, w, h]` of the last non-nil `feed` result
+    /// (nil after an unchanged feed). `feed` still returns their bounding box.
+    public private(set) var regions: [[Int]]?
 
     public init(threshold: Int = 6) { self.threshold = threshold }
 
@@ -34,25 +37,74 @@ public struct FrameGate {
     }
 
     /// Feed a grid; returns nil when unchanged, else the changed rect
-    /// `[x, y, w, h]` in a `width` x `height` frame.
-    public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
+    /// `[x, y, w, h]` in a `width` x `height` frame. With `commit` false the
+    /// baseline is left alone until `commit` is called (a dropped frame).
+    public mutating func feed(_ grid: [UInt8], width: Int, height: Int, commit: Bool = true) -> [Int]? {
         guard let prev = last, prev.count == grid.count else {
-            last = grid
-            return [0, 0, width, height]
+            let rect = [0, 0, width, height]
+            if commit { last = grid }
+            regions = [rect]
+            return rect
         }
+        var mask = [Bool](repeating: false, count: grid.count)
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
         for i in 0..<grid.count where abs(Int(grid[i]) - Int(prev[i])) > threshold {
+            mask[i] = true
             let r = i / Self.cols, c = i % Self.cols
             minC = min(minC, c); maxC = max(maxC, c); minR = min(minR, r); maxR = max(maxR, r)
         }
-        guard maxC >= 0 else { return nil }
+        guard maxC >= 0 else {
+            regions = nil
+            return nil
+        }
+        let cw = Double(width) / Double(Self.cols), rh = Double(height) / Double(Self.rows)
+        func rect(_ minC: Int, _ minR: Int, _ maxC: Int, _ maxR: Int) -> [Int] {
+            let x = Int(Double(minC) * cw), y = Int(Double(minR) * rh)
+            return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
+        }
+        let bounds = rect(minC, minR, maxC, maxR)
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
-        last = grid
-        let cw = Double(width) / Double(Self.cols), rh = Double(height) / Double(Self.rows)
-        let x = Int(Double(minC) * cw), y = Int(Double(minR) * rh)
-        return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
+        if commit { last = grid }
+        // Separate 8-connected pieces so a clock and a spinner in opposite
+        // corners do not claim the whole screen changed.
+        var found: [[Int]] = []
+        var stack: [Int] = []
+        let maxRegions = 256
+        for i in 0..<mask.count where mask[i] {
+            mask[i] = false
+            stack.append(i)
+            var c0 = Self.cols, r0 = Self.rows, c1 = -1, r1 = -1
+            while let j = stack.popLast() {
+                let r = j / Self.cols, c = j % Self.cols
+                c0 = min(c0, c); c1 = max(c1, c); r0 = min(r0, r); r1 = max(r1, r)
+                for dr in -1...1 {
+                    let nr = r + dr
+                    guard nr >= 0 && nr < Self.rows else { continue }
+                    for dc in -1...1 where dr != 0 || dc != 0 {
+                        let nc = c + dc
+                        guard nc >= 0 && nc < Self.cols else { continue }
+                        let k = nr * Self.cols + nc
+                        if mask[k] { mask[k] = false; stack.append(k) }
+                    }
+                }
+            }
+            found.append(rect(c0, r0, c1, r1))
+            // shortcut: more than 256 scattered pieces fall back to their bounding box (can over-reject); raise if real screens hit it.
+            if found.count > maxRegions {
+                found = [bounds]
+                break
+            }
+        }
+        regions = found
+        return bounds
     }
 
-    public mutating func reset() { last = nil }
+    /// Make `grid` the baseline after its change was actually sent.
+    public mutating func commit(_ grid: [UInt8]) { last = grid }
+
+    public mutating func reset() {
+        last = nil
+        regions = nil
+    }
 }
