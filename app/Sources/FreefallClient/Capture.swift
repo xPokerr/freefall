@@ -657,12 +657,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else { return }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
-        if let status, status != .complete {
-            if status != .idle { return }
-            heartbeatIfDue(pb, area: area, captured: captured)
-            return
-        }
-        framesSeen += 1
+        let complete = status == nil || status == .complete
+        if !complete, status != .idle { return }
+        let due = clock.now() - lastSent >= options.heartbeat
+        // An idle heartbeat can be the first frame after a held or dropped
+        // change: compare its pixels with the last sent baseline as well.
+        if !complete, !due { return }
+        if complete { framesSeen += 1 }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         let grid = CVPixelBufferGetBaseAddress(pb).map {
@@ -671,7 +672,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
         let changed = gate.feed(grid, width: w, height: h, commit: false)
-        if changed != nil || clock.now() - lastSent >= options.heartbeat {
+        if changed != nil || due {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
             let regions: [[Int]]? = changed == nil ? [] : gate.regions
             let sent = emit(pb, width: w, height: h, changed: changed ?? [], regions: regions, area: area, captured: captured)
@@ -679,12 +680,6 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // that went out advances the baseline.
             if sent, changed != nil { gate.commit(grid) }
         }
-    }
-
-    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil) {
-        guard clock.now() - lastSent >= options.heartbeat else { return }
-        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], regions: [],
-             area: area, captured: captured)
     }
 
     @discardableResult

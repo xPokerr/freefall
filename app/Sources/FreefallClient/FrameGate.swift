@@ -40,7 +40,7 @@ public struct FrameGate {
     /// `[x, y, w, h]` in a `width` x `height` frame. With `commit` false the
     /// baseline is left alone until `commit` is called (a dropped frame).
     public mutating func feed(_ grid: [UInt8], width: Int, height: Int, commit: Bool = true) -> [Int]? {
-        guard let prev = last, prev.count == grid.count else {
+        guard grid.count == Self.cols * Self.rows, let prev = last, prev.count == grid.count else {
             let rect = [0, 0, width, height]
             if commit { last = grid }
             regions = [rect]
@@ -63,9 +63,9 @@ public struct FrameGate {
             return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
         }
         let bounds = rect(minC, minR, maxC, maxR)
-        // Keep the baseline until a change is reported so successive small
-        // updates can accumulate instead of disappearing into heartbeats.
-        if commit { last = grid }
+        // Advance the baseline only where a change was reported, so
+        // sub-threshold drift elsewhere keeps accumulating across sends.
+        if commit { self.commit(grid) }
         // Separate 8-connected pieces so a clock and a spinner in opposite
         // corners do not claim the whole screen changed.
         var found: [[Int]] = []
@@ -100,8 +100,18 @@ public struct FrameGate {
         return bounds
     }
 
-    /// Make `grid` the baseline after its change was actually sent.
-    public mutating func commit(_ grid: [UInt8]) { last = grid }
+    /// Advance the baseline for cells whose change was reported, after the
+    /// frame was actually sent.
+    public mutating func commit(_ grid: [UInt8]) {
+        guard grid.count == Self.cols * Self.rows, var base = last, base.count == grid.count else {
+            last = grid
+            return
+        }
+        for i in 0..<grid.count where abs(Int(grid[i]) - Int(base[i])) > threshold {
+            base[i] = grid[i]
+        }
+        last = base
+    }
 
     public mutating func reset() {
         last = nil

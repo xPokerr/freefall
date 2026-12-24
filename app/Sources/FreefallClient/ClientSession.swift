@@ -869,7 +869,8 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRegions: f.historyRegions)
+        // A new crop or display mapping moves every old target: unknown regions.
+        history.record(seq: f.seq, ts: f.ts, changedRegions: f.mapping == latest ? f.historyRegions : nil)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping

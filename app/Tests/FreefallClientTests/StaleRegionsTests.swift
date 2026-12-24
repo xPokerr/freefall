@@ -1,5 +1,6 @@
 import CoreVideo
 import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import FreefallClient
 @testable import FreefallCore
@@ -121,6 +122,90 @@ struct StaleRegionsTests {
         history.record(seq: 1, ts: 0.0, changedRegions: first.historyRegions)
         history.record(seq: 2, ts: 1.0, changedRegions: second.historyRegions)
         #expect(history.isStale(seq: 1, now: 3.0, point: (80, 60)))
+    }
+
+    @Test func heldChangeIsReportedOnTheNextIdleHeartbeat() throws {
+        var options = CaptureOptions()
+        options.hidePasswordManagers = false
+        var frames = [CapturedFrame]()
+        let capture = ScreenCapturer(options: options, clock: SessionClock()) { frames.append($0) }
+        capture.display = SecureFieldMaskTests.area
+        capture.fullDisplay = SecureFieldMaskTests.area
+        capture.secureFields = { _ in .mask([]) }
+        let pb = try SecureFieldMaskTests.white()
+        capture.process(pb, status: .complete, displayTime: nil, captured: nil)
+        #expect(frames.count == 1)
+        let first = try #require(frames.first)
+
+        // Dark block at the target (80, 60) in the 160x120 frame.
+        CVPixelBufferLockBaseAddress(pb, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(pb)).assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(pb)
+        for y in 52..<68 {
+            for x in 72..<88 {
+                let o = y * stride + x * 4
+                base[o] = 0
+                base[o + 1] = 0
+                base[o + 2] = 0
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        // The password mask holds (drops) the complete frame with the change.
+        capture.secureFields = { _ in .hold(.noBounds) }
+        capture.process(pb, status: .complete, displayTime: nil, captured: nil)
+        #expect(frames.count == 1)
+
+        // The same changed picture arrives as an idle frame when the
+        // heartbeat is due: it must be compared with the last sent baseline.
+        capture.secureFields = { _ in .mask([]) }
+        capture.lastSent = -10
+        capture.process(pb, status: .idle, displayTime: nil, captured: nil)
+        #expect(frames.count == 2)
+        let second = try #require(frames.last)
+        #expect(second.changedRect != nil && second.changedRect != [])
+        let regions = try #require(second.historyRegions)
+        #expect(regions.contains { r in
+            r.count == 4 && 80 + 48 >= r[0] && 80 - 48 <= r[0] + r[2] && 60 + 48 >= r[1] && 60 - 48 <= r[1] + r[3]
+        })
+        var history = FrameHistory(staleMs: 1500)
+        history.record(seq: 1, ts: 0.0, changedRegions: first.historyRegions)
+        history.record(seq: 2, ts: 1.0, changedRegions: second.historyRegions)
+        #expect(history.isStale(seq: 1, now: 3.0, point: (80, 60)))
+    }
+
+    @MainActor func recordMappingChange(second: (Int, Int, DisplayGeometry, [[Int]])) throws -> ClientSession {
+        var cfg = SessionConfig()
+        cfg.mode = .dryRun
+        cfg.captureEnabled = false
+        let s = ClientSession(config: cfg)
+        let task = s.connection.session.webSocketTask(with: URL(string: "ws://127.0.0.1:1")!)
+        s.connection.urlSession(s.connection.session, webSocketTask: task, didOpenWithProtocol: nil)
+        #expect(s.connection.isOpen)
+        let first = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 200, heightPt: 200, scale: 1)
+        s.sendFrame(CapturedFrame(jpeg: Data(), seq: 1, ts: 0.0, width: 200, height: 200, display: first,
+                                  changedRect: [0, 0, 200, 200], changedRegions: [[0, 0, 200, 200]]))
+        let (w, h, display, regions) = second
+        let rect = regions[0]
+        s.sendFrame(CapturedFrame(jpeg: Data(), seq: 2, ts: 1.0, width: w, height: h, display: display,
+                                  changedRect: rect, changedRegions: regions))
+        return s
+    }
+
+    @MainActor @Test func shrinkingTheCropMakesAnOldTargetStale() throws {
+        let cropped = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1)
+        let s = try recordMappingChange(second: (100, 100, cropped, [[0, 0, 40, 40]]))
+        #expect(s.latest == Mapping(shotW: 100, shotH: 100, display: cropped))
+        #expect(s.history.entries.last?.changedRegions == nil)
+        #expect(s.history.isStale(seq: 1, now: 3.0, point: (150, 150)))
+    }
+
+    @MainActor @Test func movingTheDisplayWithTheSameSizeMakesAnOldTargetStale() throws {
+        let moved = DisplayGeometry(id: 1, x: 600, y: 0, widthPt: 200, heightPt: 200, scale: 1)
+        let s = try recordMappingChange(second: (200, 200, moved, [[0, 0, 40, 40]]))
+        #expect(s.latest == Mapping(shotW: 200, shotH: 200, display: moved))
+        #expect(s.history.entries.last?.changedRegions == nil)
+        #expect(s.history.isStale(seq: 1, now: 3.0, point: (150, 150)))
     }
 
     @MainActor @Test func staleRefusalLogsOnlyAgeAndTarget() throws {
