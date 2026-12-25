@@ -9,7 +9,7 @@ Environment:
   CLAUDE_STUB_MODE      lines (default) | tool | tool-assistant | tool-result | init-tools | init-mcp |
                         init-no-tools | init-no-mcp | init-bad-fields | no-init | metadata | metadata-no-init |
                         pre-init | malformed | oversize |
-                        no-partials | error | hang | hang-stdin | linger | close-stdout | crash |
+                        malformed-ignore-term | no-partials | error | hang | hang-stdin | linger | close-stdout | crash |
                         signed-out | api-key | console | unknown | status-fails
   CLAUDE_STUB_LINES     JSON list of turns, each a list of command lines (the last repeats)
   CLAUDE_STUB_PRE       with pre-init: the event printed after harmless metadata and before any init:
@@ -21,6 +21,7 @@ Environment:
 
 import json
 import os
+import signal
 import sys
 import time
 
@@ -179,6 +180,11 @@ def print_mode(args):
     msg = json.loads(line)
     log({"in": msg})
     if MODE == "hang":
+        time.sleep(30)
+        return 0
+    if MODE == "malformed-ignore-term":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("not json: a console warning", flush=True)
         time.sleep(30)
         return 0
     if MODE == "crash":

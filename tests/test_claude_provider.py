@@ -8,6 +8,7 @@ stream-json over stdio).
 import asyncio
 import json
 import os
+import signal
 import stat
 import sys
 import time
@@ -638,6 +639,38 @@ def test_cancel_during_graceful_wait_kills_the_lingering_process(stub, monkeypat
 
     asyncio.run(go())
     assert "".join(got) == "press cmd+t\n" + 'done "opened a new Safari tab"\n'
+    runs = print_runs(stub)
+    assert runs
+    assert_dead(runs[-1]["pid"])
+
+
+def test_cancel_while_reaping_a_process_that_ignores_sigterm_kills_it(stub, monkeypatch):
+    stub.mode("malformed-ignore-term")
+    p = provider_for(stub)
+    term_sent = asyncio.Event()
+    original_signal = claude._signal
+
+    def observing_signal(pid, sig):
+        original_signal(pid, sig)
+        if sig == signal.SIGTERM:
+            term_sent.set()
+
+    monkeypatch.setattr(claude, "_signal", observing_signal)
+
+    async def go():
+        async def read():
+            async for _chunk in p.stream(MSGS, images=[]):
+                pass
+
+        task = asyncio.create_task(read())
+        await asyncio.wait_for(term_sent.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(ProcessLookupError):
+            os.kill(print_runs(stub)[-1]["pid"], 0)
+
+    asyncio.run(go())
     runs = print_runs(stub)
     assert runs
     assert_dead(runs[-1]["pid"])

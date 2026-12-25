@@ -336,6 +336,15 @@ async def _reap(
                 await proc.wait()
             except ProcessLookupError:
                 pass
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            _signal(proc.pid, signal.SIGKILL)
+            while proc.returncode is None:
+                try:
+                    await proc.wait()
+                except asyncio.CancelledError:
+                    continue
+        raise
     finally:
         if proc.returncode is not None:
             _LIVE_PIDS.discard(proc.pid)
