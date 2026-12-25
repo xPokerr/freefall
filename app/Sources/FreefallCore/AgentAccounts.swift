@@ -231,10 +231,15 @@ public enum AgentAccounts {
     /// check, a prompt) becomes `.timedOut` and never holds up the others.
     public static let timeout: TimeInterval = 5
 
-    /// The first trusted executable for `cli`, as `ChatGPTPlan.find` does for Codex.
+    /// The first trusted executable for `cli`: `ClaudePlan.find` for Claude (never PATH),
+    /// the usual install folders and PATH otherwise.
     public static func find(_ cli: AgentCLI, path: String?, home: String, explicit: String? = nil,
                             nvmBins: [String] = [], cwd: String? = FileManager.default.currentDirectoryPath,
                             isTrusted: (String) -> Bool) -> String? {
+        if cli == .claude {
+            return ClaudePlan.find(path: path, home: home, explicit: explicit, nvmBins: nvmBins, cwd: cwd,
+                                   isTrusted: isTrusted)
+        }
         if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
             let p = (explicit as NSString).expandingTildeInPath
             return p.hasPrefix("/") && isTrusted(p) ? p : nil

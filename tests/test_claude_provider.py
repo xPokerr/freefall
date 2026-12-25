@@ -450,6 +450,7 @@ def test_without_partial_events_the_final_text_is_yielded_once(stub):
     "mode,match",
     [
         ("no-init", "did not start with"),
+        ("metadata-no-init", "did not start with"),
         ("init-no-tools", "did not report its tools"),
         ("init-no-mcp", "did not report its tools"),
         ("init-bad-fields", "did not report its tools"),
@@ -467,6 +468,29 @@ def test_missing_or_malformed_init_output_fails_before_yielding(stub, mode, matc
 
     asyncio.run(go())
     assert seen == []
+
+
+def test_harmless_metadata_before_and_after_init_is_ignored(stub):
+    stub.mode("metadata")
+    p = provider_for(stub)
+    assert collect(p) == "press cmd+t\n" + 'done "opened a new Safari tab"\n'
+    assert p.timing.headers_at is not None and p.timing.done_at is not None
+
+
+@pytest.mark.parametrize("event", ["stream", "assistant", "tool", "result"])
+def test_metadata_before_init_never_validates_content_or_tool_events(stub, event):
+    stub.mode("pre-init", CLAUDE_STUB_PRE=event)
+    p = provider_for(stub)
+    seen: list[str] = []
+
+    async def go():
+        with pytest.raises(ProviderError, match="did not start with"):
+            async for chunk in p.stream(MSGS, images=[FRAME]):
+                seen.append(chunk)
+
+    asyncio.run(go())
+    assert seen == []
+    assert p.timing.headers_at is None
 
 
 def test_non_json_console_lines_stop_the_turn(stub):
@@ -584,6 +608,39 @@ def test_cancel_kills_and_awaits_the_child_before_returning(stub):
             os.kill(pid, 0)
 
     asyncio.run(go())
+
+
+def test_cancel_during_graceful_wait_kills_the_lingering_process(stub, monkeypatch):
+    stub.mode("linger")
+    p = provider_for(stub)
+    reaping = asyncio.Event()
+    original_reap = claude._reap
+
+    async def observing_reap(proc, graceful, deadline=None, kill_now=False):
+        if graceful:
+            reaping.set()
+        return await original_reap(proc, graceful, deadline, kill_now)
+
+    monkeypatch.setattr(claude, "_reap", observing_reap)
+    got: list[str] = []
+
+    async def go():
+        async def read():
+            async for chunk in p.stream(MSGS, images=[FRAME]):
+                got.append(chunk)
+
+        task = asyncio.create_task(read())
+        await asyncio.wait_for(reaping.wait(), 5)
+        assert not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert "".join(got) == "press cmd+t\n" + 'done "opened a new Safari tab"\n'
+    runs = print_runs(stub)
+    assert runs
+    assert_dead(runs[-1]["pid"])
 
 
 def test_asyncio_run_shutdown_awaits_child_cleanup(stub):

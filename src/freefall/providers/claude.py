@@ -49,6 +49,9 @@ DEFAULT_MODEL = "haiku"
 # Content block types a pure text/vision turn may contain; anything else is a
 # tool use or something Freefall did not ask for, so the step fails closed.
 ALLOWED_BLOCKS = {"text", "thinking", "redacted_thinking"}
+# Metadata the CLI can print around a turn. It is ignored and never satisfies system/init.
+_METADATA_EVENTS = {"rate_limit_event", "auth_status", "api_retry"}
+_METADATA_SUBTYPES = {"hook_started", "hook_progress", "hook_response", "status", "compact_boundary", "api_retry"}
 _LINE_LIMIT = 32 * 1024 * 1024
 
 SIGN_IN_HINT = "Run `claude auth login` in Terminal, choose your Claude subscription, then try again."
@@ -334,7 +337,8 @@ async def _reap(
             except ProcessLookupError:
                 pass
     finally:
-        _LIVE_PIDS.discard(proc.pid)
+        if proc.returncode is not None:
+            _LIVE_PIDS.discard(proc.pid)
     return in_time
 
 
@@ -446,7 +450,8 @@ class ClaudeProvider:
                 if not isinstance(ev, dict):
                     raise ProviderError("the Claude CLI sent a malformed event; the step was stopped")
                 kind = ev.get("type")
-                if kind == "system" and ev.get("subtype") == "init":
+                subtype = ev.get("subtype")
+                if kind == "system" and subtype == "init":
                     tools = ev.get("tools")
                     mcp = ev.get("mcp_servers")
                     if not isinstance(tools, list) or not isinstance(mcp, list):
@@ -464,6 +469,10 @@ class ClaudeProvider:
                     if not init_ok:
                         init_ok = True
                         self.timing.mark_headers()
+                elif (isinstance(kind, str) and kind in _METADATA_EVENTS) or (
+                    kind == "system" and isinstance(subtype, str) and subtype in _METADATA_SUBTYPES
+                ):
+                    continue
                 elif not init_ok:
                     raise ProviderError(
                         "the Claude CLI did not start with a valid system/init reporting its tools and MCP servers; the step was stopped"
@@ -556,9 +565,9 @@ class ClaudeProvider:
                     raise ProviderError(claude_error("Claude error", msg or error))
             if not finished:
                 raise ProviderError("the Claude CLI stopped before finishing the turn")
-            reaped = True
             if not await _reap(proc, graceful=True, deadline=deadline):
                 raise TimeoutError
+            reaped = True
         except TimeoutError as exc:
             timed_out = True
             raise ProviderError(f"the Claude turn took longer than {self.turn_timeout_s:.0f} s") from exc

@@ -7,10 +7,13 @@ unless Freefall's lockdown flags are on the command line and `--bare` is not.
 Environment:
   CLAUDE_STUB_LOG       JSONL file: argv, cwd, env names and the user message received
   CLAUDE_STUB_MODE      lines (default) | tool | tool-assistant | tool-result | init-tools | init-mcp |
-                        init-no-tools | init-no-mcp | init-bad-fields | no-init | malformed | oversize |
+                        init-no-tools | init-no-mcp | init-bad-fields | no-init | metadata | metadata-no-init |
+                        pre-init | malformed | oversize |
                         no-partials | error | hang | hang-stdin | linger | close-stdout | crash |
                         signed-out | api-key | console | unknown | status-fails
   CLAUDE_STUB_LINES     JSON list of turns, each a list of command lines (the last repeats)
+  CLAUDE_STUB_PRE       with pre-init: the event printed after harmless metadata and before any init:
+                        stream | assistant | tool | result
   CLAUDE_STUB_HOLD_MS   milliseconds the stub holds after the first text delta
   CLAUDE_STUB_NOISE     when set, a non-JSON line is printed before the events
   CLAUDE_STUB_OVERSIZE_BYTES  length of the invalid oversize line (default 33 MiB)
@@ -149,6 +152,20 @@ def assistant(content, usage=True):
     out({"type": "assistant", "message": msg, "session_id": "stub-session"})
 
 
+def metadata(phase):
+    if phase == "before":
+        out({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "SessionStart:startup", "hook_event": "SessionStart"})
+        out({"type": "system", "subtype": "status", "status": "requesting"})
+        out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 0}, "uuid": "stub-uuid", "session_id": "stub-session"})
+    else:
+        out({"type": "system", "subtype": "hook_progress", "hook_id": "h1", "hook_name": "SessionStart:startup", "hook_event": "SessionStart"})
+        out({"type": "system", "subtype": "hook_response", "hook_id": "h1", "hook_name": "SessionStart:startup", "hook_event": "SessionStart", "output": ""})
+        out({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 1}})
+        out({"type": "system", "subtype": "api_retry", "attempt": 1, "delay_ms": 0, "error_status": None, "error": "server_error"})
+        out({"type": "auth_status", "isAuthenticating": False, "output": []})
+        out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 0}, "uuid": "stub-uuid", "session_id": "stub-session"})
+
+
 def print_mode(args):
     if not locked_down(args):
         print("stub: refusing to run without Freefall's lockdown flags", file=sys.stderr)
@@ -167,8 +184,22 @@ def print_mode(args):
     if MODE == "crash":
         print("stub crashed: boom sk-not-a-real-key", file=sys.stderr)
         return 1
+    if MODE in ("metadata", "metadata-no-init", "pre-init"):
+        metadata("before")
+    if MODE == "pre-init":
+        pre = os.environ["CLAUDE_STUB_PRE"]
+        if pre == "stream":
+            stream_events(["early\n"])
+        elif pre == "assistant":
+            assistant([{"type": "text", "text": "early\n"}])
+        elif pre == "tool":
+            assistant([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}])
+        else:
+            assert pre == "result"
+            result("early\n")
+        return 0
     init = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "claude-stub", "session_id": "stub-session"}
-    if MODE == "no-init":
+    if MODE in ("no-init", "metadata-no-init"):
         pass
     elif MODE == "init-tools":
         out({**init, "tools": ["Bash"]})
@@ -186,6 +217,8 @@ def print_mode(args):
         out(init)
     else:
         out(init)
+    if MODE == "metadata":
+        metadata("after")
     if MODE in ("init-tools", "init-mcp", "init-no-tools", "init-no-mcp", "init-bad-fields"):
         result("")
         return 0

@@ -139,6 +139,20 @@ import Testing
                                    isTrusted: { _ in true }) == "/nonexistent/.local/bin/agy")
     }
 
+    @Test func claudeOnPathOnlyIsIgnored() throws {
+        let pathOnly = root + "/path-only/bin"
+        try FileManager.default.createDirectory(atPath: pathOnly, withIntermediateDirectories: true)
+        let ran = root + "/claude-on-path-ran"
+        let exe = pathOnly + "/claude"
+        try "#!/bin/sh\ntouch \(ran)\necho '{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"subscriptionType\": \"pro\"}'\n"
+            .write(toFile: exe, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe)
+        #expect(AgentAccounts.find(.claude, path: pathOnly, home: root, cwd: root, isTrusted: onlyFakes) == nil)
+        let found = detect(env: ["PATH": pathOnly])
+        #expect(found[.claude] == .missing)
+        #expect(!FileManager.default.fileExists(atPath: ran), "the PATH-only claude was run")
+    }
+
     @Test func classifyKeepsOnlyACategory() {
         #expect(AgentCLI.codex.classify(exitCode: 0, output: "Logged in using ChatGPT") == .signedIn)
         #expect(AgentCLI.codex.classify(exitCode: 1, output: "Not logged in") == .signedOut)
