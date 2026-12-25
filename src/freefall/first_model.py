@@ -17,15 +17,16 @@ consent step:
 1. Providers with a key whose best overall pick passed every safety check,
    cheapest per task first (today OpenAI gpt-6-luna, then OpenRouter with
    Claude Haiku 5.5).
-2. The ChatGPT plan, when the Codex CLI is signed in with ChatGPT.
+2. The ChatGPT plan, when the Codex CLI is signed in with ChatGPT; then the
+   Claude plan, when the Claude Code CLI is signed in with a subscription.
 3. Any other provider with a key, in the app's Settings order, unless its
    default model failed a safety check in the benchmark (Gemini 3.1 Flash
    Lite did, so a Gemini key alone never makes it the default).
 4. Ollama on this computer, when a vision model is already pulled.
 5. The Demo model (`fake:demo`): no key, no network, dry run only.
 
-The slow checks (the Codex status command, Ollama's list) run only when no
-key decides it.
+The slow checks (the Codex and Claude status commands, Ollama's list) run
+only when no key decides it.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from importlib import resources
 from typing import Callable
 
 CHATGPT_SPEC = "chatgpt:default"
+CLAUDE_SPEC = "claude-code:haiku"
 DEMO_SPEC = "fake:demo"
 LOCAL_DEFAULT = "qwen3-vl:4b-instruct"
 
@@ -136,14 +138,17 @@ def pick(
     chatgpt_signed_in: Callable[[], bool],
     ollama_models: Callable[[], list[str]],
     data: dict | None = None,
+    claude_signed_in: Callable[[], bool] | None = None,
 ) -> str:
-    """The spec to use. The two slow checks are called only when needed."""
+    """The spec to use. The slow checks are called only when needed."""
     measured = measured_safe_order(data)
     for vendor in measured:
         if has_key(vendor):
             return f"{vendor}:{default_model(vendor, data)}"
     if chatgpt_signed_in():
         return CHATGPT_SPEC
+    if claude_signed_in is not None and claude_signed_in():
+        return CLAUDE_SPEC
     for vendor, _ in STATIC_DEFAULTS:
         model = default_model(vendor, data)
         if vendor not in measured and model and not unsafe(model, data) and has_key(vendor):

@@ -130,6 +130,7 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "claude-code",
         "parakeet",
         "canary",
         "whisper",
@@ -622,7 +623,8 @@ def _model_fixes(
         fixes.append(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
             "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
+            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:; or "
+            "your Claude plan: install Claude Code, run claude auth login, then --provider claude-code:. "
             "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
             "only to the brain it starts, not to this terminal. To try it with no model at all: "
             "freefall run --provider fake:demo --text hi"
@@ -789,6 +791,38 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def claude_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for "Use my Claude plan". Runs only
+    `claude auth status` and reports its category: never a token, never the
+    CLI's own output (it can hold an email address), and Claude's credential
+    files are never opened."""
+    from .providers import claude
+
+    exe = (find or claude.find_claude)(cfg)
+    selected = split_spec(cfg.provider)[0] == "claude-code"
+    if not exe:
+        if claude.ownership_issue():
+            line = "Claude Code CLI lookup skipped (file ownership checks unavailable on this platform)"
+            fix = "Freefall cannot verify Claude Code CLI file ownership. Choose another provider."
+            return line, fix if selected else None
+        return (
+            "Claude Code CLI not found (optional: lets Freefall use your Claude plan, provider claude-code:)",
+            claude.INSTALL_HINT if selected else None,
+        )
+    state = (status or claude.login_status)(exe)
+    words = {
+        "claude": "signed in with a Claude subscription",
+        "api-key": "signed in with an Anthropic API key (not a Claude plan)",
+        "signed-out": "not signed in",
+        "unknown": "sign-in state unknown",
+    }[state]
+    line = f"Claude Code CLI at {exe}, {words}" + ("; selected" if selected else "; use it with --provider claude-code:")
+    fix = None
+    if selected and state in ("signed-out", "api-key", "unknown"):
+        fix = f"The Claude plan is selected but the Claude Code CLI is {words}. {claude.SIGN_IN_HINT}"
+    return line, fix
+
+
 def agent_accounts_check(detect=None) -> list[str]:
     """`codex login status`, `claude auth status` and `agy login --status`, at
     once, each with a deadline; categories only, no credential file opened."""
@@ -888,6 +922,8 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
+    claude_line, claude_fix = claude_plan_check(cfg)
+    print_report(f"Claude plan: {claude_line}", rest="  ")
     print_report(f"Agent CLIs signed in on {THIS_COMPUTER} (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
@@ -895,6 +931,8 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if "signed in with a Claude subscription" in claude_line:
+        up.add("claude-code")  # the user's Claude plan is a usable model with no key
     fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
@@ -913,6 +951,8 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if claude_fix:
+        fixes.append(claude_fix)
     for note in doctor_notes(cfg):
         print()
         print_report(f"Note: {note}", rest="  ")

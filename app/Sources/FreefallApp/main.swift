@@ -105,17 +105,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         registerShortcuts()
         state.recordStatus()  // what `freefall-client doctor` reports for this app, not for a terminal
-        // Look for a signed-in Codex CLI up front, so a user on the Demo model
-        // or without a key is offered the ChatGPT plan without opening Settings.
-        // A provider the user never chose is the first model that works here
-        // (ModelChoice.firstWorking); the slow checks finish before connecting.
+        // Look for a signed-in Codex or Claude CLI up front, so a user on the
+        // Demo model or without a key is offered the ChatGPT or Claude plan
+        // without opening Settings. A provider the user never chose is the
+        // first model that works here (ModelChoice.firstWorking); the slow
+        // checks finish before connecting.
         if !state.onboarded {
             state.pickFirstModel {}
             show("onboarding")
         } else {
             state.pickFirstModel { [weak self] in
                 guard let self else { return }
-                if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
+                if self.state.modelOffer != nil {
+                    if self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
+                    if self.state.claudeSignIn == .unchecked { self.state.checkClaudePlan() }
+                }
                 self.state.connect()
             }
         }

@@ -13,6 +13,7 @@ private func freshState(suite: String = "ai.freefall.app.first-model-tests") -> 
     let s = AppState(store: store)
     s.keyIsSaved = { _ in false }
     s.checkCodexSignIn = { done in done() }  // no `codex` process in tests
+    s.checkClaudeSignIn = { done in done() }  // no `claude` process in tests
     s.listOllamaModels = { done in done([]) }  // no network in tests
     s.applyBrainSettings = {}
     return (s, store)
@@ -42,6 +43,33 @@ private func freshState(suite: String = "ai.freefall.app.first-model-tests") -> 
     #expect(finished)
     #expect(s.provider == ChatGPTPlan.providerName)
     #expect(s.providerPickedForMe, "still the app's pick, not the user's")
+}
+
+@MainActor @Test func aSignedInClaudePlanUpgradesThePickWhenChatGPTIsNotSignedIn() {
+    let (s, _) = freshState()
+    s.checkClaudeSignIn = { [unowned s] done in
+        s.claudeSignIn = .claude
+        done()
+    }
+    var finished = false
+    s.pickFirstModel { finished = true }
+    let deadline = Date().addingTimeInterval(2)
+    while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    #expect(finished)
+    #expect(s.provider == ClaudePlan.providerName)
+    #expect(s.providerSpec == "claude-code:haiku")
+    #expect(s.providerPickedForMe)
+}
+
+@MainActor @Test func claudePlanCannotBeTurnedOnWithoutASubscriptionSignIn() {
+    let (s, _) = freshState()
+    s.claudeSignIn = .apiKey
+    s.setUseClaudePlan(true)
+    #expect(s.provider == "Demo")
+    s.claudeSignIn = .claude
+    s.setUseClaudePlan(true)
+    #expect(s.provider == ClaudePlan.providerName)
+    #expect(s.providerSpec == "claude-code:haiku")
 }
 
 @MainActor @Test func aPulledOllamaVisionModelIsUsedWhenNothingElseWorks() {
@@ -149,6 +177,7 @@ private func freshState(suite: String = "ai.freefall.app.first-model-tests") -> 
     let s = AppState(store: store)
     s.keyIsSaved = { _ in false }
     s.checkCodexSignIn = { done in done() }
+    s.checkClaudeSignIn = { done in done() }
     s.listOllamaModels = { done in done([]) }
     s.applyBrainSettings = {}
     return s

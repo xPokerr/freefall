@@ -370,6 +370,8 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// "Use my Claude plan": is the user's Claude Code CLI there and signed in with a subscription (category only).
+    @Published var claudeSignIn: ClaudePlan.SignIn = .unchecked
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
@@ -412,6 +414,10 @@ final class AppState: ObservableObject {
     /// `codex login status` into `chatgptSignIn`; replaced in tests (no process runs).
     lazy var checkCodexSignIn: (@escaping () -> Void) -> Void = { [unowned self] done in
         self.checkChatGPTPlan(then: done)
+    }
+    /// `claude auth status` into `claudeSignIn`; replaced in tests (no process runs).
+    lazy var checkClaudeSignIn: (@escaping () -> Void) -> Void = { [unowned self] done in
+        self.checkClaudePlan(then: done)
     }
     /// "Sign in with ChatGPT": where `codex login` stands.
     @Published var chatgptSigningIn: ChatGPTPlan.SignInProgress = .idle
@@ -920,6 +926,7 @@ final class AppState: ObservableObject {
     func chooseModel(_ name: String) {
         providerPickedForMe = false  // the user chose, even the card the app had picked
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
+        if name == ClaudePlan.providerName { setUseClaudePlan(true); return }
         guard provider != name else { return }
         if name == "Demo" {
             useDemoModel()

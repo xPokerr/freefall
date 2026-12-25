@@ -57,6 +57,13 @@ def test_app_runs_openai_responses_when_openai_key_is_set(monkeypatch):
     asyncio.run(run())
 
 
+def test_claude_code_plan_needs_no_api_key_and_claude_alias_stays_anthropic():
+    assert _key_vendor("claude-code:haiku") is None and _key_vendor("claude-code:sonnet") is None
+    assert _key_vendor("claude:claude-haiku-5-5") == "anthropic"
+    assert _key_vendor("anthropic:claude-haiku-5-5") == "anthropic"
+    assert VENDORS["claude-code"] == "claude" and VENDORS["claude"] == "anthropic" and VENDORS["anthropic"] == "anthropic"
+
+
 def test_doctor_compares_the_key_vendor_with_the_app_provider(monkeypatch):
     """claude:... and the app's Anthropic need the same key: no "only for this terminal" note."""
     _clear_keys(monkeypatch)

@@ -6,8 +6,8 @@ import SwiftUI
 /// A fresh install starts on the benchmark's best model for the first
 /// provider that works on this Mac (`ModelChoice.firstWorking`, picks from
 /// model_picks.json): a saved key whose best model passed every safety check
-/// (cheapest first), the ChatGPT plan, another saved key, a pulled Ollama
-/// vision model, else the Demo model. An existing install keeps its model.
+/// (cheapest first), the ChatGPT plan, the Claude plan, another saved key, a
+/// pulled Ollama vision model, else the Demo model. An existing install keeps its model.
 /// The app's default and the brain's are the same spec
 /// (`ModelChoice.defaultSpec`). The disclosure always names the company of
 /// the provider picked here before anything is sent: `connect()` waits for
@@ -15,27 +15,28 @@ import SwiftUI
 /// company asks again.
 extension AppState {
     /// At launch, before the first connect: refine the pick made from saved
-    /// keys with the slow checks (Codex sign-in, Ollama's list), then call
-    /// `done` on the main queue. Does nothing to a provider the user chose,
+    /// keys with the slow checks (Codex and Claude sign-in, Ollama's list), then
+    /// call `done` on the main queue. Does nothing to a provider the user chose,
     /// or to one no check could beat.
     func pickFirstModel(then done: @escaping () -> Void) {
         guard providerPickedForMe else { done(); return }
         let fromKeys = ModelChoice.firstWorking(keySaved: keyIsSaved, chatgpt: .unchecked, ollamaModels: [])
         applyFirstModel(fromKeys)
         guard ModelChoice.mayImprove(provider: provider) else { done(); return }
-        // Both checks call back on the main queue; the pick runs after the second.
-        var remaining = 2
+        // All three checks call back on the main queue; the pick runs after the last.
+        var remaining = 3
         var pulled: [String] = []
         let finish = { [weak self] in
             remaining -= 1
             guard remaining == 0, let self else { return }
             if self.providerPickedForMe {  // the user may have chosen meanwhile
                 self.applyFirstModel(ModelChoice.firstWorking(keySaved: self.keyIsSaved, chatgpt: self.chatgptSignIn,
-                                                              ollamaModels: pulled))
+                                                              claude: self.claudeSignIn, ollamaModels: pulled))
             }
             done()
         }
         checkCodexSignIn { finish() }
+        checkClaudeSignIn { finish() }
         listOllamaModels { models in
             pulled = models
             finish()

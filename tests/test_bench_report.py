@@ -101,7 +101,7 @@ def test_picks_match_fixture_and_provider_routes(report):
     data = json.loads(report.PICKS.read_text())
     assert data == report.model_picks(report.RUNS)
     providers = data["providers"]
-    for route in ("anthropic", "gemini", "chatgpt", "ollama"):
+    for route in ("anthropic", "gemini", "chatgpt", "claude-code", "ollama"):
         assert providers[route] == dict(status="not measured", best_overall=None, best_value=None, best_local=None)
     for route, model in (("openai", "gpt-6-luna"), ("openrouter", "anthropic/claude-haiku-5.5")):
         for key in ("best_overall", "best_value"):

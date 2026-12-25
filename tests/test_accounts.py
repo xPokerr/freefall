@@ -69,7 +69,7 @@ def test_every_status_command(home, monkeypatch):
     assert found == {"codex": accounts.API_KEY_ONLY, "claude": accounts.SIGNED_IN, "antigravity": accounts.SIGNED_IN}
     lines = accounts.summary(found)
     assert not any("max" in line or "sk-" in line for line in lines)  # only categories
-    assert "Anthropic API key" in lines[1]
+    assert lines[1] == "Claude (claude): signed in; use provider claude-code: (no API key)"
 
 
 def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch):
@@ -90,9 +90,20 @@ def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch
 
 
 def test_the_child_gets_no_keys(home):
-    fake(home, "claude", '[ -z "$ANTHROPIC_API_KEY$OPENAI_API_KEY" ] || exit 3; echo \'{"loggedIn": true}\'')
+    fake(
+        home,
+        "claude",
+        '[ -z "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN$OPENAI_API_KEY" ] || exit 3; '
+        'echo \'{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "pro", "email": "person@example.com"}\'',
+    )
     found = detect(home, only("claude"), ANTHROPIC_API_KEY="sk-test", OPENAI_API_KEY="sk-test")
     assert found == {"claude": accounts.SIGNED_IN}
+    assert not any("person@" in line for line in accounts.summary(found))
+
+
+def test_a_claude_api_key_login_is_not_a_subscription(home):
+    fake(home, "claude", 'echo \'{"loggedIn": true, "authMethod": "apiKey", "subscriptionType": ""}\'')
+    assert detect(home, only("claude")) == {"claude": accounts.API_KEY_ONLY}
 
 
 def test_an_untrusted_cli_is_never_run(home, monkeypatch):
@@ -113,7 +124,11 @@ def test_an_untrusted_cli_is_never_run(home, monkeypatch):
 
 def test_classify_keeps_a_category_only():
     claude = by_id("claude").classify
-    assert claude(0, '{"loggedIn": true}') == accounts.SIGNED_IN
+    assert claude(0, '{"loggedIn": true, "authMethod": "claude.ai"}') == accounts.SIGNED_IN
+    assert claude(0, '{"loggedIn": true, "subscriptionType": "max"}') == accounts.SIGNED_IN
+    assert claude(0, '{"loggedIn": true, "authMethod": "apiKey"}') == accounts.API_KEY_ONLY
+    assert claude(0, '{"loggedIn": true}') == accounts.UNKNOWN  # no method: cannot tell a plan from a key
+    assert claude(0, '{"loggedIn": false, "authMethod": "none"}') == accounts.SIGNED_OUT
     assert claude(0, "not json") == accounts.UNKNOWN
     assert claude(0, '{"loggedIn": "yes"}') == accounts.UNKNOWN
     assert claude(1, '{"loggedIn": true}') == accounts.SIGNED_OUT

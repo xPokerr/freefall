@@ -65,6 +65,22 @@ def test_then_the_chatgpt_plan_other_keys_local_and_the_demo():
     assert first_model.pick(keys(), lambda: False, lambda: []) == "fake:demo"
 
 
+def test_the_claude_plan_comes_after_chatgpt_and_before_other_keys_and_local():
+    assert first_model.CLAUDE_SPEC == "claude-code:haiku"
+    # No key: a signed-in Claude Code is picked, with no API key at all.
+    assert first_model.pick(keys(), lambda: False, lambda: [], claude_signed_in=lambda: True) == "claude-code:haiku"
+    # Both plans signed in: ChatGPT keeps its existing priority.
+    assert first_model.pick(keys(), lambda: True, never, claude_signed_in=never) == "chatgpt:default"
+    # A key that already works is not checked against the slow plan status.
+    assert first_model.pick(keys("openrouter"), never, never, claude_signed_in=never) == "openrouter:anthropic/claude-haiku-5.5"
+    # Signed out: other keys, then Ollama, then Demo as before.
+    assert first_model.pick(keys("anthropic"), lambda: False, never, claude_signed_in=lambda: False) == "anthropic:claude-haiku-5-5"
+    assert first_model.pick(keys(), lambda: False, lambda: ["qwen3-vl:4b-instruct"], claude_signed_in=lambda: False) == (
+        "ollama:qwen3-vl:4b-instruct"
+    )
+    assert first_model.pick(keys(), lambda: False, lambda: [], claude_signed_in=lambda: False) == "fake:demo"
+
+
 def test_a_pick_below_full_safety_falls_back_to_the_static_default():
     data = {
         "models": [row("openrouter", "x/risky", 95, 80, 0.0001)],

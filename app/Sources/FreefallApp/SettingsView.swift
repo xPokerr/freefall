@@ -174,11 +174,16 @@ struct SettingsView: View {
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
+                        guard ClaudePlan.selectable(provider: name, selected: state.provider,
+                                                    signIn: state.claudeSignIn) else { return }
                         state.provider = name
                         state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        ForEach(BrainLaunch.providers.filter {
+                            ClaudePlan.selectable(provider: $0.name, selected: state.provider,
+                                                  signIn: state.claudeSignIn)
+                        }, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
@@ -186,6 +191,7 @@ struct SettingsView: View {
             }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
+            ClaudePlanRow(state: state)
         }
     }
 

@@ -13,8 +13,9 @@ import Testing
 
     func keys(_ accounts: String...) -> (String) -> Bool { { accounts.contains($0) } }
 
-    func pick(_ k: (String) -> Bool, _ c: ChatGPTPlan.SignIn = .signedOut, _ o: [String] = []) -> String {
-        let p = ModelChoice.firstWorking(keySaved: k, chatgpt: c, ollamaModels: o, picks: picks)
+    func pick(_ k: (String) -> Bool, _ c: ChatGPTPlan.SignIn = .signedOut, _ o: [String] = [],
+              claude: ClaudePlan.SignIn = .unchecked) -> String {
+        let p = ModelChoice.firstWorking(keySaved: k, chatgpt: c, claude: claude, ollamaModels: o, picks: picks)
         return BrainLaunch.spec(provider: p.provider, model: p.model)
     }
 
@@ -52,6 +53,23 @@ import Testing
                 "Codex on an API key is not the ChatGPT plan")
         #expect(pick(keys(), .missing, ["llama3:8b"]) == "fake:demo", "a text-only model cannot see the screen")
         #expect(pick(keys(), .unchecked) == "fake:demo")
+    }
+
+    @Test func thenTheClaudePlanWithNoKeyAndAfterChatGPT() {
+        #expect(pick(keys(), .signedOut, [], claude: .claude) == "claude-code:haiku")
+        #expect(pick(keys(), .signedOut, ["qwen3-vl:4b-instruct"], claude: .claude) == "claude-code:haiku",
+                "a signed-in Claude plan comes before Local")
+        #expect(pick(keys(), .chatgpt, [], claude: .claude) == "chatgpt:default", "ChatGPT keeps its priority")
+        #expect(pick(keys("ANTHROPIC_API_KEY"), .signedOut, [], claude: .claude) == "claude-code:haiku",
+                "the Claude plan comes before other keyed providers")
+        #expect(pick(keys("ANTHROPIC_API_KEY"), .signedOut, [], claude: .signedOut) == "anthropic:claude-haiku-5-5")
+        for state in [ClaudePlan.SignIn.unchecked, .missing, .apiKey, .signedOut, .unknown] {
+            #expect(pick(keys(), .signedOut, [], claude: state) == "fake:demo", "\(state)")
+        }
+        let p = BrainLaunch.provider(named: ClaudePlan.providerName)
+        #expect(p.vendor == "claude-code" && p.keyAccount == nil && !p.scripted && p.defaultModel == "haiku")
+        #expect(BrainLaunch.spec(provider: p.name, model: "") == "claude-code:haiku")
+        #expect(!ModelChoice.mayImprove(provider: ClaudePlan.providerName, picks: picks))
     }
 
     @Test func withoutAPicksFileTheStaticDefaultsHold() {
