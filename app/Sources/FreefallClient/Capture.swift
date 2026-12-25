@@ -19,7 +19,16 @@ public struct CapturedFrame: Sendable {
     /// `Mapping` works unchanged.
     public var display: DisplayGeometry
     public var changedRect: [Int]?
+    /// Separate changed regions for the local stale check: nil = unknown,
+    /// [] = heartbeat. Never sent to the brain (`changedRect` is the wire).
+    public var changedRegions: [[Int]]?
     public var cropped = false
+
+    public var historyRegions: [[Int]]? {
+        if let changedRegions { return changedRegions }
+        guard let changedRect else { return nil }
+        return changedRect.isEmpty ? [] : [changedRect]
+    }
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
@@ -648,12 +657,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else { return }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
-        if let status, status != .complete {
-            if status != .idle { return }
-            heartbeatIfDue(pb, area: area, captured: captured)
-            return
-        }
-        framesSeen += 1
+        let complete = status == nil || status == .complete
+        if !complete, status != .idle { return }
+        let due = clock.now() - lastSent >= options.heartbeat
+        // An idle heartbeat can be the first frame after a held or dropped
+        // change: compare its pixels with the last sent baseline as well.
+        if !complete, !due { return }
+        if complete { framesSeen += 1 }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         let grid = CVPixelBufferGetBaseAddress(pb).map {
@@ -661,44 +671,46 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
-        let changed = gate.feed(grid, width: w, height: h)
-        if changed != nil || clock.now() - lastSent >= options.heartbeat {
+        let changed = gate.feed(grid, width: w, height: h, commit: false)
+        if changed != nil || due {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
-            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
+            let regions: [[Int]]? = changed == nil ? [] : gate.regions
+            let sent = emit(pb, width: w, height: h, changed: changed ?? [], regions: regions, area: area, captured: captured)
+            // A held or dropped frame must not lose its change: only a frame
+            // that went out advances the bounds, heartbeats included.
+            if sent { gate.commit(grid) }
         }
     }
 
-    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil) {
-        guard clock.now() - lastSent >= options.heartbeat else { return }
-        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured)
-    }
-
-    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
-        guard !stopped else { return }
+    @discardableResult
+    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, regions: [[Int]]? = nil, area: DisplayGeometry,
+              captured: Double? = nil) -> Bool {
+        guard !stopped else { return false }
         let jpeg: Data?
         var windows: Int?
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
-            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
+            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return false }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields + hiddenWindows(), width: width, height: height,
                                       area: area)
             guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
-            else { return }
+            else { return false }
             windows = out.windows
             jpeg = out.jpeg
             // The process may have exited while encoding: drop the frame.
-            guard boundAlive(id) else { return }
+            guard boundAlive(id) else { return false }
         } else {
-            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return false }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields + hiddenWindows(), width: width, height: height,
                                       area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
-        guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+        guard let jpeg, !stopped else { return false }
+        send(jpeg, width: width, height: height, changed: changed, regions: regions, area: area, windows: windows, captured: captured)
+        return true
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -761,13 +773,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, regions: [[Int]]? = nil, area: DisplayGeometry, windows: Int?,
+              captured: Double? = nil) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              changedRegions: regions, cropped: area != fullDisplay, windows: windows, captured: captured))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

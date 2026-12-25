@@ -869,7 +869,8 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        // A new crop or display mapping moves every old target: unknown regions.
+        history.record(seq: f.seq, ts: f.ts, changedRegions: f.mapping == latest ? f.historyRegions : nil)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
@@ -1406,7 +1407,10 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        let now = clock.now()
+        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: now, point: pt) {
+            let age = history.entries.first { $0.seq == cmd.frame_seq }.map { now - $0.ts } ?? 0
+            events.log("cmd \(cmd.cmd_id): stale_target (frame age \(Int(age * 1000)) ms, target (\(pt.x), \(pt.y)))")
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
